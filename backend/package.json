@@ -1,0 +1,32 @@
+{
+  "name": "realestate-api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "migrate": "node src/migrate.js",
+    "seed:demo": "node src/seedDemo.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "exceljs": "^4.4.0",
+    "express": "^4.22.3",
+    "express-rate-limit": "^8.7.5",
+    "helmet": "^9.0.0",
+    "jsonwebtoken": "^9.0.3",
+    "mssql": "^12.8.4",
+    "multer": "^2.5.0",
+    "nodemailer": "^10.6.5",
+    "pdfkit": "^0.21.0",
+    "zod": "^4.6.7"
+  }
+}

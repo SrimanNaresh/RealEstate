@@ -1,0 +1,7 @@
+node_modules/
+dist/
+dev-dist/
+.env
+backend/storage/
+deploy/deploy.config.json
+*.log

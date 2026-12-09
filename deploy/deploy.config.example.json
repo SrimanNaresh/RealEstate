@@ -1,0 +1,12 @@
+{
+  "host": "156.67.104.242",
+  "port": 22,
+  "user": "root",
+  "password": "<ssh password>",
+  "domain": "realestate.thangaminfotech.com",
+  "ssl_cert": "/etc/letsencrypt/live/thangaminfotech.com/fullchain.pem",
+  "ssl_key": "/etc/letsencrypt/live/thangaminfotech.com/privkey.pem",
+  "app_dir": "/opt/projects/realestate",
+  "pm2_name": "realestate-api",
+  "api_port": 5210
+}
