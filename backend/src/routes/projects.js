@@ -50,6 +50,9 @@ const projectSchema = z.object({
   sro_office: zs.str(150), registration_district: zs.str(100), guideline_value: zs.nonNeg(), expected_completion_date: zs.date(),
   road_sides: zs.str(20), entrance_side: optEnum(['N', 'E', 'S', 'W']),
   layout_plan: layoutPlan,
+  // the land by its four sides (and the North-West to South-East diagonal when known); null = total area only
+  land_shape: z.object({ unit: z.enum(['FT', 'M']), n: z.number().positive(), e: z.number().positive(), s: z.number().positive(), w: z.number().positive(),
+    d: z.number().positive().optional() }).nullable().optional(),
   landowners: z.array(z.object({ landowner_id: zs.reqUuid(), ownership_share: zs.nonNeg() })).optional(),
 });
 const pParams = b => ({ c: b.project_code, n: b.name, pt: b.project_type, l: b.location, v: b.village, tw: b.town, d: b.district, st: b.state,
@@ -57,13 +60,20 @@ const pParams = b => ({ c: b.project_code, n: b.name, pt: b.project_type, l: b.l
   ad: b.approval_date, rn: b.rera_number, rd: b.rera_date, de: b.description, s: b.status,
   lm: b.landmark, pin: b.pincode, mu: b.map_url, fk: b.firka, sty: b.survey_type || null, wb: b.ward_block, pat: b.patta_numbers,
   lc: b.land_classification || null, con: b.conversion_order_number, cod: b.conversion_order_date, rvu: b.rera_valid_until,
-  sro: b.sro_office, rgd: b.registration_district, gv: b.guideline_value, ecd: b.expected_completion_date, rs: roadSides(b.road_sides), ent: b.entrance_side || null,
+  sro: b.sro_office, rgd: b.registration_district, gv: b.guideline_value, ecd: b.expected_completion_date, rs: roadSides(b.road_sides), ent: b.entrance_side || null, ls: b.land_shape ? JSON.stringify(b.land_shape) : null,
   lp: b.layout_plan?.length ? JSON.stringify(b.layout_plan.map(x => ({ name: x.name || null, area: x.area, unit: x.unit, dir: x.dir, facing: x.facing || null, roads: x.roads == null ? null : (roadSides(x.roads) || '') }))) : null });
 /** 'n, s ,x' → 'N,S' (only N E S W, each once, in that order); null when none. */
 function roadSides(v) { const set = new Set(String(v || '').toUpperCase().split(/[^NESW]+/).filter(Boolean)); return ['N', 'E', 'S', 'W'].filter(x => set.has(x)).join(',') || null; }
 const TN_COLS = 'landmark,pincode,map_url,firka,survey_type,ward_block,patta_numbers,land_classification,conversion_order_number,conversion_order_date,rera_valid_until,sro_office,registration_district,guideline_value,expected_completion_date,road_sides,layout_plan,entrance_side';
 const TN_VALS = '@lm,@pin,@mu,@fk,@sty,@wb,@pat,@lc,@con,@cod,@rvu,@sro,@rgd,@gv,@ecd,@rs,@lp,@ent';
 const TN_SET = TN_COLS.split(',').map((c, i) => `${c}=${TN_VALS.split(',')[i]}`).join(',');
+// projects.land_shape comes with migration 011: until it is applied the four sides are simply not saved (projects still save)
+let landShapeReady = false;
+async function landShapeCol() {
+  if (!landShapeReady) landShapeReady = (await db.one("SELECT COL_LENGTH('projects','land_shape') AS n")).n != null;
+  return landShapeReady;
+}
+const pCols = async () => ((await landShapeCol()) ? { cols: `${TN_COLS},land_shape`, vals: `${TN_VALS},@ls`, set: `${TN_SET},land_shape=@ls` } : { cols: TN_COLS, vals: TN_VALS, set: TN_SET });
 
 // Create: the code may be left blank and is then generated (see nextProjectCode).
 // The code is read-only: always generated on create, never changed on edit.
@@ -127,13 +137,14 @@ r.post('/projects', requirePerm('projects.create'), ah(async (req, res) => {
   const b = parse(projectCreateSchema, req.body);
   assertLayoutPlanFits(b);
   await checkLimit(req, 'projects');
+  const pc = await pCols();
   const row = await withTx(async tx => {
     // lock the tenant row so two creates cannot take the same code
     await tx.one('SELECT id FROM tenants WITH (UPDLOCK, HOLDLOCK) WHERE id=@t', { t: req.tenantId });
     b.project_code = await nextProjectCode(tx, req.tenantId);
     const p = await tx.one(`INSERT INTO projects(tenant_id,project_code,name,project_type,location,village,town,district,state,survey_numbers,total_area,area_unit,
-      commencement_date,approval_authority,approval_number,approval_date,rera_number,rera_date,description,status,created_by,${TN_COLS}) OUTPUT inserted.*
-      VALUES (@t,@c,@n,@pt,@l,@v,@tw,@d,@st,@sn,@ta,@au,@cd,@aa,@an,@ad,@rn,@rd,@de,@s,@u,${TN_VALS})`, { ...pParams(b), t: req.tenantId, u: req.user.id });
+      commencement_date,approval_authority,approval_number,approval_date,rera_number,rera_date,description,status,created_by,${pc.cols}) OUTPUT inserted.*
+      VALUES (@t,@c,@n,@pt,@l,@v,@tw,@d,@st,@sn,@ta,@au,@cd,@aa,@an,@ad,@rn,@rd,@de,@s,@u,${pc.vals})`, { ...pParams(b), t: req.tenantId, u: req.user.id });
     await saveLandowners(tx, req, p.id, b.landowners);
     return p;
   });
@@ -166,10 +177,11 @@ r.put('/projects/:id', requirePerm('projects.edit'), ah(async (req, res) => {
   if (!before) throw notFound();
   b.project_code = before.project_code; // read-only after creation
   await assertProjectCoversLayouts(db, before.id, b);
+  const pc = await pCols();
   await withTx(async tx => {
     await tx.exec(`UPDATE projects SET project_code=@c,name=@n,project_type=@pt,location=@l,village=@v,town=@tw,district=@d,state=@st,survey_numbers=@sn,
       total_area=@ta,area_unit=@au,commencement_date=@cd,approval_authority=@aa,approval_number=@an,approval_date=@ad,rera_number=@rn,rera_date=@rd,
-      description=@de,status=@s,${TN_SET},updated_at=SYSUTCDATETIME(),updated_by=@u WHERE id=@id AND tenant_id=@t`, { ...pParams(b), id: before.id, t: req.tenantId, u: req.user.id });
+      description=@de,status=@s,${pc.set},updated_at=SYSUTCDATETIME(),updated_by=@u WHERE id=@id AND tenant_id=@t`, { ...pParams(b), id: before.id, t: req.tenantId, u: req.user.id });
     await saveLandowners(tx, req, before.id, b.landowners);
   });
   await audit(req, 'UPDATE', 'project', before.id, before, b);

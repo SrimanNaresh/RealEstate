@@ -449,3 +449,20 @@ button.nav-group-title:hover { color: #fff; }
 /* one-line page heading: less space above the form */
 .page-head:has(.page-head-inline) { margin-bottom: 12px; }
 .page-head-inline .sub { font-size: 13px; }
+/* land measured by its four sides (project form) and its drawing */
+.land-sides { display: flex; flex-direction: column; gap: 10px; }
+.land-sides-body { display: flex; gap: 16px; align-items: stretch; flex-wrap: wrap; }
+.land-sides-fields { flex: 1 1 560px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 14px; align-content: start; align-items: end; }
+.land-side { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.land-side-label { font-size: 12px; font-weight: 600; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.land-side-label em { font-style: normal; font-weight: 400; color: var(--faint); }
+.land-side-input { position: relative; }
+.land-side-input .input { padding-right: 34px; }
+.land-side-unit { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); font-size: 12px; color: var(--faint); pointer-events: none; }
+.land-sides-result { grid-column: 1 / -1; font-size: 13px; color: var(--muted); padding: 9px 12px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--border); }
+.land-sides-result.ok { color: var(--text); background: var(--green-bg); border-color: transparent; }
+.land-sides-result.bad { background: var(--red-bg); color: var(--red); border-color: transparent; }
+@media (max-width: 700px) { .land-sides-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.land-sides-thumb { flex: 0 0 240px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: #dde8c6; }
+.land-shape-canvas { background: #dde8c6; cursor: default; }
+.land-shape-svg { display: block; }

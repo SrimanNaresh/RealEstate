@@ -536,7 +536,7 @@ export function layoutRoads(values, p, layoutId) {
  * Drag to turn and tilt, scroll to zoom. children(size) draws the plan as a square of that many px.
  */
 const TILT0 = { tilt: 55, spin: -20, zoom: 1 };
-export function TiltView({ height, resetKey = 0, compassRef, onRetry, children }) {
+export function TiltView({ height, resetKey = 0, compassRef, onRetry, note = 'Simple 3D: this browser has WebGL turned off.', children }) {
   const [v, setV] = useState(TILT0);
   const box = useRef(null), drag = useRef(null);
   useEffect(() => { setV(TILT0); }, [resetKey]);
@@ -559,8 +559,8 @@ export function TiltView({ height, resetKey = 0, compassRef, onRetry, children }
       <div className="tilt3d-board" style={{ width: size, height: size, marginLeft: -size / 2, marginTop: -size / 2, transform: `rotateX(${v.tilt}deg) rotateZ(${v.spin}deg) scale(${v.zoom})` }}>
         {children(size)}
       </div>
-      <div className="tilt3d-note small">Simple 3D: this browser has WebGL turned off.
-        {onRetry && <button type="button" className="btn sm" onClick={onRetry}>Try full 3D</button>}</div>
+      {note && <div className="tilt3d-note small">{note}
+        {onRetry && <button type="button" className="btn sm" onClick={onRetry}>Try full 3D</button>}</div>}
     </div>
   );
 }

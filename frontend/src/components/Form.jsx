@@ -96,7 +96,7 @@ export function FormFields({ fields, values, setValues, errors = {}, columns = 2
           case 'custom': input = f.render(v, val => set(f.name, val), values, setValues); break;
           default: input = <input type={f.type || 'text'} className="input" value={v ?? ''} onChange={e => set(f.name, e.target.value)} placeholder={f.placeholder} maxLength={f.max} autoComplete="off" />;
         }
-        return <Field key={f.name} label={f.label} required={f.required} hint={f.hint} error={errors[f.name]} full={(columns !== 4 && f.full) || f.type === 'textarea'} span2={columns === 4 && f.full && f.type !== 'textarea'}>{input}</Field>;
+        return <Field key={f.name} label={f.label} required={f.required} hint={f.hint} error={errors[f.name]} full={(columns !== 4 && f.full) || f.type === 'textarea' || f.wide} span2={columns === 4 && f.full && f.type !== 'textarea'}>{input}</Field>;
       })}
     </div>
   );

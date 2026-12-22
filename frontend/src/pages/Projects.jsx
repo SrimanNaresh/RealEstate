@@ -10,6 +10,8 @@ import { ProjectAreaCard } from '../components/AreaCapacity.jsx';
 import RoadSides from '../components/RoadSides.jsx';
 import { Icon } from '../components/Shell.jsx';
 import Land3D from '../components/Land3D.jsx';
+import { LandShapeView, LandSidesInput } from '../components/LandShape.jsx';
+import { SIDE_UNITS, readShape, shapeForSave, solveShape } from '../lib/landShape.js';
 import { readFeatures } from '../lib/siteFeatures.js';
 import { PLOT_COLORS, PROJECT_STATUS, compactMoney, date, label, number } from '../lib/format.js';
 
@@ -23,10 +25,14 @@ export const projectFields = [
   { name: 'name', label: 'Project name', required: true },
   { name: 'project_type', label: 'Type', type: 'select', options: ['Residential plots', 'Villa plots', 'Farm land', 'Commercial plots', 'Mixed'].map(x => ({ value: x, label: x })) },
   { name: 'status', label: 'Status', type: 'select', options: PROJECT_STATUS, required: true },
-  { name: 'total_area', label: 'Total area', type: 'number' },
-  { name: 'area_unit', label: 'Area unit', type: 'select', options: opts([['ACRE', 'Acre'], ['CENT', 'Cent'], ['GROUND', 'Ground (2,400 sq.ft)'], ['SQFT', 'Sq.ft'], ['SQM', 'Sq.m'], ['HECTARE', 'Hectare']]) },
+  // hidden when the land is measured by its four sides: the area is then worked out from them (and still saved)
+  { name: 'total_area', label: 'Total area', type: 'number', show: v => !readShape(v.land_shape) },
+  { name: 'area_unit', label: 'Area unit', show: v => !readShape(v.land_shape), type: 'select', options: opts([['ACRE', 'Acre'], ['CENT', 'Cent'], ['GROUND', 'Ground (2,400 sq.ft)'], ['SQFT', 'Sq.ft'], ['SQM', 'Sq.m'], ['HECTARE', 'Hectare']]) },
   { name: 'commencement_date', label: 'Commencement date', type: 'date' },
   { name: 'expected_completion_date', label: 'Expected completion date', type: 'date' },
+  // the land by its four sides (feet or metres) and, if known, the North-West to South-East diagonal: fills Total area and is drawn to scale
+  { name: 'land_shape', label: 'Land measurement', type: 'custom', wide: true,
+    render: (v, set, values, setValues) => <LandSidesInput value={v} onChange={set} values={values} setValues={setValues} /> },
   { name: 'description', label: 'Description / notes', type: 'textarea' },
 
   { type: 'heading', name: '_location', label: 'Location' },
@@ -77,10 +83,16 @@ const editProjectFields = projectFields.map(f => (f.name === 'project_code'
 
 /** Main entrance as saved: Auto and Select… are both no side (the plan picks the first road side). */
 const entranceOf = v => (v.entrance_side === 'AUTO' ? null : v.entrance_side || null);
-const forSave = v => ({ ...v, entrance_side: entranceOf(v) });
+const forSave = v => {
+  const shape = shapeForSave(v.land_shape);
+  if (shape) { const r = solveShape(shape); if (!r.ok) throw { message: `Land measurement: ${r.error || 'enter the four sides'} Or choose “Total area only”.` }; }
+  return { ...v, entrance_side: entranceOf(v), land_shape: shape };
+};
 
 /** Live preview under the project form: the land only (size, road sides, main entrance). Layouts are planned on the layout screen. */
-export const landPreview = v => (Number(v.total_area) > 0
+export const landPreview = v => (readShape(v.land_shape)
+  ? <div className="mt"><LandShapeView shape={v.land_shape} roadSides={v.road_sides} entrance={entranceOf(v)} /></div>
+  : Number(v.total_area) > 0
   ? <div className="mt"><Land3D area={Number(v.total_area)} unit={v.area_unit || 'ACRE'} roadSides={v.road_sides} entrance={entranceOf(v)} title="Preview of the land" height={320} /></div>
   : <div className="alert info mt">Enter <strong>Total area</strong> and <strong>Area unit</strong> to see a preview of the land.</div>);
 
@@ -163,13 +175,16 @@ export function ProjectDetail() {
       {tab === 'overview' && Number(p.total_area) > 0 && (
         <div className="card card-pad mb">
           {/* the land only: its size, roads and main entrance (layouts and plots are planned on their own screens) */}
-          <Land3D area={Number(p.total_area)} unit={p.area_unit || 'ACRE'} roadSides={p.road_sides} entrance={p.entrance_side} features={{ arch: readFeatures(p.site_features).arch }} title="The land" height={380} />
+          {readShape(p.land_shape) && solveShape(p.land_shape).ok
+            ? <LandShapeView shape={p.land_shape} roadSides={p.road_sides} entrance={p.entrance_side} title="The land" />
+            : <Land3D area={Number(p.total_area)} unit={p.area_unit || 'ACRE'} roadSides={p.road_sides} entrance={p.entrance_side} features={{ arch: readFeatures(p.site_features).arch }} title="The land" height={380} />}
         </div>
       )}
       {tab === 'overview' && (
         <div className="card card-pad">
           <DL items={[
             ['Type', p.project_type], ['Total area', p.total_area ? `${number(p.total_area)} ${label(p.area_unit)}` : null],
+            ['Land sides', (x => x && `North ${number(x.n)}, East ${number(x.e)}, South ${number(x.s)}, West ${number(x.w)} ${SIDE_UNITS[x.unit].short}${x.d ? `, diagonal ${number(x.d)} ${SIDE_UNITS[x.unit].short}` : ''}`)(readShape(p.land_shape))],
             ['Commencement', date(p.commencement_date)], ['Expected completion', date(p.expected_completion_date)],
             ['Address', p.location], ['Landmark', p.landmark], ['Pincode', p.pincode],
             ['Roads on sides', sidesOf(p.road_sides).map(k => SIDES.find(s => s[0] === k)?.[1]).join(', ') || null],
