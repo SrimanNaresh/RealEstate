@@ -4,7 +4,15 @@ import { config } from './config.js';
 let poolPromise;
 export function getPool() {
   if (!poolPromise) {
-    poolPromise = new sql.ConnectionPool(config.db).connect().catch(err => { poolPromise = null; throw err; });
+    const pool = new sql.ConnectionPool(config.db);
+    // Without a listener, a dropped connection to the (remote) database emits 'error' and kills the whole API.
+    // Log it and start a fresh pool on the next request instead.
+    pool.on('error', err => {
+      console.error(JSON.stringify({ level: 'error', msg: 'Database pool error; reconnecting on next request', error: err?.message }));
+      poolPromise = null;
+      pool.close().catch(() => {});
+    });
+    poolPromise = pool.connect().catch(err => { poolPromise = null; throw err; });
   }
   return poolPromise;
 }

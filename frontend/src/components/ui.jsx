@@ -107,9 +107,9 @@ export function ConfirmModal({ title, message, confirmLabel = 'Confirm', tone = 
   );
 }
 
-export function Field({ label: l, required, hint, error, children, full }) {
+export function Field({ label: l, required, hint, error, children, full, span2 }) {
   return (
-    <div className={`field ${full ? 'full' : ''}`}>
+    <div className={`field ${full ? 'full' : ''} ${span2 ? 'span2' : ''}`}>
       {l && <label>{l}{required && <span className="req"> *</span>}</label>}
       {children}
       {error ? <span className="err">{error}</span> : hint ? <span className="hint">{hint}</span> : null}
@@ -121,8 +121,8 @@ export function Tabs({ tabs, value, onChange }) {
   return (
     <div className="tabs" role="tablist">
       {tabs.filter(Boolean).map(t => (
-        <button key={t.key} role="tab" aria-selected={value === t.key} className={`tab ${value === t.key ? 'active' : ''}`} onClick={() => onChange(t.key)}>
-          {t.label}{t.count !== undefined && <span className="faint"> ({t.count})</span>}
+        <button key={t.key} type="button" role="tab" aria-selected={value === t.key} className={`tab ${value === t.key ? 'active' : ''}`} onClick={() => onChange(t.key)}>
+          {t.label}{t.count !== undefined && <span className="faint"> ({t.count})</span>}{t.alert && <span className="tab-alert" title="Has a field to fix" />}
         </button>
       ))}
     </div>
@@ -141,10 +141,13 @@ export function Kpi({ label: l, value, sub, onClick }) {
   );
 }
 
-export function PageHead({ title, sub, crumb, children }) {
+/** inline: breadcrumb, title and sub on one line (Layouts / name / Edit layout · code · project). */
+export function PageHead({ title, sub, crumb, children, inline = false }) {
   return (
     <div className="page-head">
-      <div>{crumb && <div className="breadcrumb">{crumb}</div>}<h1>{title}</h1>{sub && <div className="sub">{sub}</div>}</div>
+      {inline
+        ? <div className="page-head-inline">{crumb && <span className="breadcrumb">{crumb}</span>}{crumb && <span className="sep">/</span>}<h1>{title}</h1>{sub && <span className="sub">· {sub}</span>}</div>
+        : <div>{crumb && <div className="breadcrumb">{crumb}</div>}<h1>{title}</h1>{sub && <div className="sub">{sub}</div>}</div>}
       {children && <div className="actions">{children}</div>}
     </div>
   );

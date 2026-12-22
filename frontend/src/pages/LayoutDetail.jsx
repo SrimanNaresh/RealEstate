@@ -1,22 +1,21 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, download, request, uploadFile } from '../lib/api.js';
 import { useAuth } from '../lib/auth.jsx';
 import DataTable from '../components/DataTable.jsx';
 import DocumentsPanel from '../components/DocumentsPanel.jsx';
-import { FormModal, clearOptionsCache } from '../components/Form.jsx';
 import PlotMap, { Legend } from '../components/PlotMap.jsx';
+import { LayoutAreaCard } from '../components/AreaCapacity.jsx';
 import { Badge, ConfirmModal, DL, ErrorBox, Field, Kpi, Loading, Modal, PageHead, SimpleTable, Spinner, Tabs, useAsync, useToast } from '../components/ui.jsx';
 import { PLOT_STATUS, date, dateTime, label, money0, number } from '../lib/format.js';
-import { layoutFields } from './Layouts.jsx';
-import { PlotQuickActions, plotFields } from './Plots.jsx';
+import { PlotQuickActions } from './Plots.jsx';
 
 export default function LayoutDetail() {
   const { id } = useParams();
   const { can, readOnly } = useAuth();
   const toast = useToast();
-  const [tab, setTab] = useState('map');
-  const [edit, setEdit] = useState(false);
+  const [sp] = useSearchParams();
+  const [tab, setTab] = useState(sp.get('tab') || 'map');
   const [upload, setUpload] = useState(false);
   const [publish, setPublish] = useState(null);
   const [key, setKey] = useState(0);
@@ -31,7 +30,7 @@ export default function LayoutDetail() {
     <>
       <PageHead crumb={<><Link to="/layouts">Layouts</Link> / <Link to={`/projects/${l.project_id}`}>{l.project_name}</Link></>} title={l.name}
         sub={<>{l.layout_code} · <Badge value={l.status} />{l.published_at && <span className="muted"> · published {date(l.published_at)}</span>}</>}>
-        {w && can('layouts.edit') && <button className="btn" onClick={() => setEdit(true)}>Edit</button>}
+        {w && can('layouts.edit') && <Link className="btn" to={`/layouts/${id}/edit`}>Edit</Link>}
         {w && can('layouts.edit', 'layouts.create') && <button className="btn" onClick={() => setUpload(true)}>{l.versions.length ? 'Upload new version' : 'Upload layout plan'}</button>}
         {w && can('layouts.approve', 'layouts.admin') && draft && <button className="btn primary" onClick={() => setPublish(draft)}>Publish v{draft.version_no}</button>}
       </PageHead>
@@ -41,6 +40,7 @@ export default function LayoutDetail() {
         <Kpi label="Plots" value={total} />
         {l.plot_summary.map(s => <Kpi key={s.status} label={label(s.status)} value={s.count} />)}
       </div>
+      <LayoutAreaCard area={l.area} />
       <Tabs value={tab} onChange={setTab} tabs={[
         { key: 'map', label: 'Plot map' }, draft && can('layouts.edit') && { key: 'mapping', label: `Map boundaries (v${draft.version_no})` },
         { key: 'plots', label: 'Plots', count: total }, { key: 'versions', label: 'Versions', count: l.versions.length }, { key: 'info', label: 'Details' }, { key: 'documents', label: 'Documents' },
@@ -61,10 +61,12 @@ export default function LayoutDetail() {
       )}
       {tab === 'info' && <div className="card card-pad"><DL items={[
         ['Project', l.project_name], ['Area unit', label(l.area_unit)], ['Total area', number(l.total_area)], ['Saleable area', number(l.saleable_area)],
+        ['No. of layouts', l.layouts_count || 1],
+        ['Facing', { N: 'North', E: 'East', S: 'South', W: 'West' }[l.facing] || 'Auto (from where it sits)'],
+        ['Roads on sides', String(l.road_sides || '').split(',').filter(Boolean).map(k => ({ N: 'North', E: 'East', S: 'South', W: 'West' })[k]).join(', ') || 'Auto (from where it sits)'],
         ['Road area', number(l.road_area)], ['Park / OSR', number(l.park_area)], ['Common area', number(l.common_area)], ['Remarks', l.remarks],
       ]} /></div>}
       {tab === 'documents' && <div className="card card-pad"><DocumentsPanel entityType="LAYOUT" entityId={id} /></div>}
-      {edit && <FormModal title="Edit layout" fields={layoutFields} initial={l} onClose={() => setEdit(false)} onSubmit={async v => { await api.put(`/layouts/${id}`, v); clearOptionsCache(); reload(); }} />}
       {upload && <UploadPlanModal layout={l} onClose={() => setUpload(false)} onDone={() => { bump(); setTab(total ? 'mapping' : 'plots'); toast('Plan uploaded', 'success'); }} />}
       {publish && <PublishModal layout={l} version={publish} onClose={() => setPublish(null)} onDone={() => { bump(); setTab('map'); toast('Layout published', 'success'); }} />}
     </>
@@ -287,13 +289,13 @@ function LayoutPlots({ layout, onChange }) {
   const { can, readOnly } = useAuth();
   const nav = useNavigate();
   const toast = useToast();
-  const [add, setAdd] = useState(false);
   const [imp, setImp] = useState(false);
   const [key, setKey] = useState(0);
   return (
     <>
       <div className="row mb">
-        {!readOnly && can('plots.create') && <button className="btn primary sm" onClick={() => setAdd(true)}>Add plot</button>}
+        <Link className="btn primary sm" to={`/plots/plan?layout_id=${layout.id}`}>Plan plots from the layout</Link>
+        {!readOnly && can('plots.create') && <Link className="btn sm" to={`/plots/new?layout_id=${layout.id}`}>Add plot</Link>}
         {!readOnly && can('plots.create') && <button className="btn sm" onClick={() => setImp(true)}>Import from Excel</button>}
         <button className="btn sm" onClick={() => download('/plots/import/template').catch(e => toast(e.message, 'error'))}>Download template</button>
       </div>
@@ -305,8 +307,6 @@ function LayoutPlots({ layout, onChange }) {
           { header: 'Type', render: r => label(r.plot_type) }, { header: 'Rate', num: true, render: r => money0(r.special_rate || r.standard_rate) },
           { header: 'Value', num: true, render: r => money0(r.plot_value) }, { header: 'Status', render: r => <Badge value={r.status} /> }, { header: 'Customer', key: 'customer_name', hideSm: true },
         ]} />
-      {add && <FormModal title="Add plot" fields={plotFields.filter(f => f.name !== 'layout_id')} initial={{ plot_type: 'REGULAR' }} onClose={() => setAdd(false)}
-        onSubmit={async v => { await api.post('/plots', { ...v, layout_id: layout.id }); toast('Plot added', 'success'); setKey(k => k + 1); onChange(); }} />}
       {imp && <ImportModal layout={layout} onClose={() => setImp(false)} onDone={() => { setKey(k => k + 1); onChange(); }} />}
     </>
   );

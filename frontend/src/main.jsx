@@ -11,10 +11,17 @@ import { Login, Register, Forgot, Reset } from './pages/Auth.jsx';
 const Dashboard = lazy(() => import('./pages/Dashboard.jsx'));
 const Projects = lazy(() => import('./pages/Projects.jsx'));
 const ProjectDetail = lazy(() => import('./pages/Projects.jsx').then(m => ({ default: m.ProjectDetail })));
+const ProjectEdit = lazy(() => import('./pages/Projects.jsx').then(m => ({ default: m.ProjectEdit })));
+const ProjectNew = lazy(() => import('./pages/Projects.jsx').then(m => ({ default: m.ProjectNew })));
 const Layouts = lazy(() => import('./pages/Layouts.jsx'));
+const LayoutEdit = lazy(() => import('./pages/Layouts.jsx').then(m => ({ default: m.LayoutEdit })));
+const LayoutNew = lazy(() => import('./pages/Layouts.jsx').then(m => ({ default: m.LayoutNew })));
 const LayoutDetail = lazy(() => import('./pages/LayoutDetail.jsx'));
 const Plots = lazy(() => import('./pages/Plots.jsx'));
+const PlotEdit = lazy(() => import('./pages/Plots.jsx').then(m => ({ default: m.PlotEdit })));
+const PlotNew = lazy(() => import('./pages/Plots.jsx').then(m => ({ default: m.PlotNew })));
 const PlotDetail = lazy(() => import('./pages/Plots.jsx').then(m => ({ default: m.PlotDetail })));
+const PlotSplit = lazy(() => import('./pages/PlotSplit.jsx'));
 const Customers = lazy(() => import('./pages/Customers.jsx'));
 const CustomerDetail = lazy(() => import('./pages/Customers.jsx').then(m => ({ default: m.CustomerDetail })));
 const Enquiries = lazy(() => import('./pages/Enquiries.jsx'));
@@ -60,11 +67,18 @@ function Gate() {
         <Route element={<Shell />}>
           <Route index element={home} />
           <Route path="projects" element={<Projects />} />
+          <Route path="projects/new" element={<ProjectNew />} />
           <Route path="projects/:id" element={<ProjectDetail />} />
+          <Route path="projects/:id/edit" element={<ProjectEdit />} />
           <Route path="layouts" element={<Layouts />} />
+          <Route path="layouts/new" element={<LayoutNew />} />
           <Route path="layouts/:id" element={<LayoutDetail />} />
+          <Route path="layouts/:id/edit" element={<LayoutEdit />} />
           <Route path="plots" element={<Plots />} />
+          <Route path="plots/new" element={<PlotNew />} />
+          <Route path="plots/plan" element={<PlotSplit />} />
           <Route path="plots/:id" element={<PlotDetail />} />
+          <Route path="plots/:id/edit" element={<PlotEdit />} />
           <Route path="customers" element={<Customers />} />
           <Route path="customers/:id" element={<CustomerDetail />} />
           <Route path="customers/:id/statement" element={<Statement />} />

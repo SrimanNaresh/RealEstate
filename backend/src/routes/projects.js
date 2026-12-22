@@ -8,21 +8,80 @@ import { audit } from '../utils/audit.js';
 import { paginate, sortClause, Where } from '../utils/query.js';
 import { maybeExport } from '../utils/export.js';
 import { signedDownloadUrl } from './files.js';
+import { SQFT_PER_UNIT, toSqft, assertLayoutFitsProject, assertLayoutParts, assertProjectCoversLayouts, assertSaleableCoversPlots, layoutArea, projectArea } from '../services/area.js';
 
 const r = Router();
 r.use(requireTenant);
 
+const optEnum = vals => z.preprocess(v => (v === '' || v === undefined ? null : v), z.enum(vals).nullable()).optional();
+// Planned layouts of the land, each with its own area and unit (saved as JSON; a JSON string is accepted too, as GET returns it).
+const LAYOUT_UNITS = ['SQFT', 'SQM', 'CENT', 'ACRE', 'GROUND', 'HECTARE'];
+const layoutPlan = z.preprocess(v => {
+  if (v === '' || v === undefined || v === null) return null;
+  if (typeof v === 'string') { try { return JSON.parse(v); } catch { return v; } }
+  return v;
+}, z.array(z.object({
+  name: z.string().trim().max(100).optional().nullable(),
+  area: z.coerce.number().positive().max(1e9),
+  unit: z.enum(LAYOUT_UNITS),
+  dir: z.enum(['horizontal', 'vertical']).default('vertical'),
+  facing: z.enum(['N', 'E', 'S', 'W']).optional().nullable(),
+  roads: z.string().max(20).optional().nullable(),
+})).max(50).nullable()).optional();
+/** The planned layouts may not add up to more than the project's total area. */
+function assertLayoutPlanFits(b) {
+  if (!b.layout_plan?.length) return;
+  const total = toSqft(b.total_area, b.area_unit || 'ACRE');
+  if (!(total > 0)) throw unprocessable('Enter the total area before planning layouts.');
+  const used = b.layout_plan.reduce((s, x) => s + x.area * SQFT_PER_UNIT[x.unit], 0);
+  if (used > total * 1.0001) throw unprocessable(`The planned layouts add up to ${Math.round(used).toLocaleString('en-IN')} sq.ft, more than the project's ${Math.round(total).toLocaleString('en-IN')} sq.ft.`);
+}
 const PROJECT_STATUS = ['PLANNING', 'ACTIVE', 'ON_HOLD', 'COMPLETED', 'CLOSED'];
 const projectSchema = z.object({
   project_code: zs.reqStr(30), name: zs.reqStr(200), project_type: zs.str(50), location: zs.str(300), village: zs.str(100), town: zs.str(100),
   district: zs.str(100), state: zs.str(100), survey_numbers: zs.str(500), total_area: zs.nonNeg(), area_unit: zs.str(20),
   commencement_date: zs.date(), approval_authority: zs.str(150), approval_number: zs.str(100), approval_date: zs.date(),
   rera_number: zs.str(100), rera_date: zs.date(), description: zs.str(1000), status: z.enum(PROJECT_STATUS).default('PLANNING'),
+  // Tamil Nadu land record, approval and registration details
+  landmark: zs.str(200), pincode: zs.str(10), map_url: zs.str(500), firka: zs.str(100),
+  survey_type: optEnum(['SF', 'TS']), ward_block: zs.str(100), patta_numbers: zs.str(500),
+  land_classification: optEnum(['DRY', 'WET', 'NATHAM', 'MANAVARI', 'OTHER']),
+  conversion_order_number: zs.str(100), conversion_order_date: zs.date(), rera_valid_until: zs.date(),
+  sro_office: zs.str(150), registration_district: zs.str(100), guideline_value: zs.nonNeg(), expected_completion_date: zs.date(),
+  road_sides: zs.str(20), entrance_side: optEnum(['N', 'E', 'S', 'W']),
+  layout_plan: layoutPlan,
   landowners: z.array(z.object({ landowner_id: zs.reqUuid(), ownership_share: zs.nonNeg() })).optional(),
 });
 const pParams = b => ({ c: b.project_code, n: b.name, pt: b.project_type, l: b.location, v: b.village, tw: b.town, d: b.district, st: b.state,
   sn: b.survey_numbers, ta: b.total_area, au: b.area_unit || 'ACRE', cd: b.commencement_date, aa: b.approval_authority, an: b.approval_number,
-  ad: b.approval_date, rn: b.rera_number, rd: b.rera_date, de: b.description, s: b.status });
+  ad: b.approval_date, rn: b.rera_number, rd: b.rera_date, de: b.description, s: b.status,
+  lm: b.landmark, pin: b.pincode, mu: b.map_url, fk: b.firka, sty: b.survey_type || null, wb: b.ward_block, pat: b.patta_numbers,
+  lc: b.land_classification || null, con: b.conversion_order_number, cod: b.conversion_order_date, rvu: b.rera_valid_until,
+  sro: b.sro_office, rgd: b.registration_district, gv: b.guideline_value, ecd: b.expected_completion_date, rs: roadSides(b.road_sides), ent: b.entrance_side || null,
+  lp: b.layout_plan?.length ? JSON.stringify(b.layout_plan.map(x => ({ name: x.name || null, area: x.area, unit: x.unit, dir: x.dir, facing: x.facing || null, roads: x.roads == null ? null : (roadSides(x.roads) || '') }))) : null });
+/** 'n, s ,x' → 'N,S' (only N E S W, each once, in that order); null when none. */
+function roadSides(v) { const set = new Set(String(v || '').toUpperCase().split(/[^NESW]+/).filter(Boolean)); return ['N', 'E', 'S', 'W'].filter(x => set.has(x)).join(',') || null; }
+const TN_COLS = 'landmark,pincode,map_url,firka,survey_type,ward_block,patta_numbers,land_classification,conversion_order_number,conversion_order_date,rera_valid_until,sro_office,registration_district,guideline_value,expected_completion_date,road_sides,layout_plan,entrance_side';
+const TN_VALS = '@lm,@pin,@mu,@fk,@sty,@wb,@pat,@lc,@con,@cod,@rvu,@sro,@rgd,@gv,@ecd,@rs,@lp,@ent';
+const TN_SET = TN_COLS.split(',').map((c, i) => `${c}=${TN_VALS.split(',')[i]}`).join(',');
+
+// Create: the code may be left blank and is then generated (see nextProjectCode).
+// The code is read-only: always generated on create, never changed on edit.
+const projectCreateSchema = projectSchema.extend({ project_code: zs.str(30) });
+const projectUpdateSchema = projectSchema.extend({ project_code: zs.str(30) });
+
+/** Next free project code for a tenant: PRJ-001, PRJ-002, … (prefix from the tenant setting prefix_PROJECT if set). */
+async function nextProjectCode(runner, tenantId) {
+  const set = await runner.one("SELECT setting_value FROM tenant_settings WHERE tenant_id=@t AND setting_key='prefix_PROJECT'", { t: tenantId });
+  const prefix = `${String(set?.setting_value || 'PRJ').trim().toUpperCase().slice(0, 20)}-`;
+  const rows = await runner.query('SELECT project_code FROM projects WHERE tenant_id=@t', { t: tenantId });
+  const taken = new Set(rows.map(r => String(r.project_code).toUpperCase()));
+  const re = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\d+)$`);
+  let n = rows.reduce((mx, r) => { const m = re.exec(String(r.project_code).toUpperCase()); return m ? Math.max(mx, Number(m[1])) : mx; }, 0) + 1;
+  let code;
+  do { code = `${prefix}${String(n++).padStart(3, '0')}`; } while (taken.has(code));
+  return code;
+}
 
 async function saveLandowners(tx, req, projectId, list) {
   if (!list) return;
@@ -65,17 +124,25 @@ r.get('/projects', requirePerm('projects.view'), ah(async (req, res) => {
 }));
 
 r.post('/projects', requirePerm('projects.create'), ah(async (req, res) => {
-  const b = parse(projectSchema, req.body);
+  const b = parse(projectCreateSchema, req.body);
+  assertLayoutPlanFits(b);
   await checkLimit(req, 'projects');
   const row = await withTx(async tx => {
+    // lock the tenant row so two creates cannot take the same code
+    await tx.one('SELECT id FROM tenants WITH (UPDLOCK, HOLDLOCK) WHERE id=@t', { t: req.tenantId });
+    b.project_code = await nextProjectCode(tx, req.tenantId);
     const p = await tx.one(`INSERT INTO projects(tenant_id,project_code,name,project_type,location,village,town,district,state,survey_numbers,total_area,area_unit,
-      commencement_date,approval_authority,approval_number,approval_date,rera_number,rera_date,description,status,created_by) OUTPUT inserted.*
-      VALUES (@t,@c,@n,@pt,@l,@v,@tw,@d,@st,@sn,@ta,@au,@cd,@aa,@an,@ad,@rn,@rd,@de,@s,@u)`, { ...pParams(b), t: req.tenantId, u: req.user.id });
+      commencement_date,approval_authority,approval_number,approval_date,rera_number,rera_date,description,status,created_by,${TN_COLS}) OUTPUT inserted.*
+      VALUES (@t,@c,@n,@pt,@l,@v,@tw,@d,@st,@sn,@ta,@au,@cd,@aa,@an,@ad,@rn,@rd,@de,@s,@u,${TN_VALS})`, { ...pParams(b), t: req.tenantId, u: req.user.id });
     await saveLandowners(tx, req, p.id, b.landowners);
     return p;
   });
   await audit(req, 'CREATE', 'project', row.id, null, b);
   res.status(201).json(row);
+}));
+
+r.get('/projects/next-code', requirePerm('projects.create'), ah(async (req, res) => {
+  res.json({ code: await nextProjectCode(db, req.tenantId) });
 }));
 
 r.get('/projects/:id', requirePerm('projects.view'), ah(async (req, res) => {
@@ -84,6 +151,7 @@ r.get('/projects/:id', requirePerm('projects.view'), ah(async (req, res) => {
   p.landowners = await db.query(`SELECT pl.landowner_id, pl.ownership_share, l.name, l.mobile, l.address FROM project_landowners pl JOIN landowners l ON l.id=pl.landowner_id WHERE pl.project_id=@p`, { p: p.id });
   p.layouts = await db.query(`SELECT l.*, (SELECT COUNT(*) FROM plots x WHERE x.layout_id=l.id) AS plots_count FROM layouts l WHERE l.project_id=@p ORDER BY l.layout_code`, { p: p.id });
   p.plot_summary = await db.query('SELECT status, COUNT(*) AS count, SUM(area_sqft) AS area FROM plots WHERE project_id=@p GROUP BY status', { p: p.id });
+  p.area = await projectArea(db, p.id);
   p.finance = await db.one(`SELECT
     (SELECT COALESCE(SUM(final_amount),0) FROM bookings WHERE project_id=@p AND status<>'CANCELLED') AS booking_value,
     (SELECT COALESCE(SUM(ra.allocated_amount),0) FROM receipt_allocations ra JOIN receipts r ON r.id=ra.receipt_id JOIN bookings b ON b.id=ra.booking_id WHERE b.project_id=@p AND r.status='POSTED') AS collected,
@@ -92,13 +160,16 @@ r.get('/projects/:id', requirePerm('projects.view'), ah(async (req, res) => {
 }));
 
 r.put('/projects/:id', requirePerm('projects.edit'), ah(async (req, res) => {
-  const b = parse(projectSchema, req.body);
+  const b = parse(projectUpdateSchema, req.body);
+  assertLayoutPlanFits(b);
   const before = await db.one('SELECT * FROM projects WHERE id=@id AND tenant_id=@t', { id: req.params.id, t: req.tenantId });
   if (!before) throw notFound();
+  b.project_code = before.project_code; // read-only after creation
+  await assertProjectCoversLayouts(db, before.id, b);
   await withTx(async tx => {
     await tx.exec(`UPDATE projects SET project_code=@c,name=@n,project_type=@pt,location=@l,village=@v,town=@tw,district=@d,state=@st,survey_numbers=@sn,
       total_area=@ta,area_unit=@au,commencement_date=@cd,approval_authority=@aa,approval_number=@an,approval_date=@ad,rera_number=@rn,rera_date=@rd,
-      description=@de,status=@s,updated_at=SYSUTCDATETIME(),updated_by=@u WHERE id=@id AND tenant_id=@t`, { ...pParams(b), id: before.id, t: req.tenantId, u: req.user.id });
+      description=@de,status=@s,${TN_SET},updated_at=SYSUTCDATETIME(),updated_by=@u WHERE id=@id AND tenant_id=@t`, { ...pParams(b), id: before.id, t: req.tenantId, u: req.user.id });
     await saveLandowners(tx, req, before.id, b.landowners);
   });
   await audit(req, 'UPDATE', 'project', before.id, before, b);
@@ -128,11 +199,53 @@ r.get('/projects/:id/layouts', requirePerm('layouts.view'), ah(async (req, res) 
 }));
 
 // ======================= Layouts =======================
+// Decorations on the project's site plan (park, drainage, street lights, entrance arch, road width), set on the layout screen
+// and saved with the layout onto its project (projects.site_features). Left out = unchanged.
+const frac = z.coerce.number().min(0).max(1);
+const optNum = (min, max) => z.preprocess(v => (v === '' || v === undefined ? null : v), z.coerce.number().min(min).max(max).nullable()).optional();
+const siteFeatures = z.preprocess(v => {
+  if (v === '' || v === null) return null;
+  if (typeof v === 'string') { try { return JSON.parse(v); } catch { return v; } }
+  return v;
+}, z.object({
+  roadWidthFt: optNum(5.9, 200), // 1.8 m up to 60.96 m on the form
+  // blank size = the default (30 × 25 ft); no x / z = over the main entrance, else where it was dropped (dir: spans west–east 'h' or north–south 'v')
+  arch: z.object({ widthFt: optNum(5, 300), heightFt: optNum(5, 150), x: frac.nullable().optional(), z: frac.nullable().optional(), dir: z.enum(['h', 'v']).optional() }).nullable().optional(),
+  items: z.array(z.object({
+    id: z.string().max(40), type: z.enum(['park', 'drain', 'light']), x: frac, z: frac,
+    area: optNum(0.01, 1e8), unit: z.enum(['SQFT', 'CENT']).optional(),
+    lenFt: optNum(1, 100000), dir: z.enum(['h', 'v']).optional(),
+  })).max(1000).default([]),
+}).nullable()).optional();
+const saveSiteFeatures = (tx, b, tenantId) => (b.site_features === undefined ? null
+  : tx.exec('UPDATE projects SET site_features=@sf, updated_at=SYSUTCDATETIME() WHERE id=@p AND tenant_id=@t',
+    { sf: b.site_features ? JSON.stringify(b.site_features) : null, p: b.project_id, t: tenantId }));
 const layoutSchema = z.object({
   project_id: zs.reqUuid(), layout_code: zs.reqStr(30), name: zs.reqStr(200), total_area: zs.nonNeg(), saleable_area: zs.nonNeg(),
   road_area: zs.nonNeg(), park_area: zs.nonNeg(), common_area: zs.nonNeg(), area_unit: zs.str(20), remarks: zs.str(1000),
+  facing: optEnum(['N', 'E', 'S', 'W']), road_sides: zs.str(20),
+  layouts_count: z.preprocess(v => (v === '' || v === undefined ? null : v), z.coerce.number().int().min(1).max(50).nullable()).optional(),
+  site_features: siteFeatures,
 });
-const lParams = b => ({ p: b.project_id, c: b.layout_code, n: b.name, ta: b.total_area, sa: b.saleable_area, ra: b.road_area, pa: b.park_area, ca: b.common_area, au: b.area_unit || 'SQFT', rm: b.remarks });
+// Create: the code may be left blank and is then generated (see nextLayoutCode).
+const layoutCreateSchema = layoutSchema.extend({ layout_code: zs.str(30) });
+
+/** Next free layout code for a project: <PROJECTCODE>-L01, -L02, … (just L01… if the project code is too long). */
+async function nextLayoutCode(runner, projectId) {
+  const p = await runner.one('SELECT project_code FROM projects WHERE id=@p', { p: projectId });
+  const rows = await runner.query('SELECT layout_code FROM layouts WHERE project_id=@p', { p: projectId });
+  const taken = new Set(rows.map(r => String(r.layout_code).toUpperCase()));
+  const base = String(p?.project_code || '').trim().toUpperCase();
+  const prefix = base && base.length <= 25 ? `${base}-L` : 'L';
+  const esc = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`^${esc}(\\d+)$`);
+  let n = rows.reduce((mx, r) => { const m = re.exec(String(r.layout_code).toUpperCase()); return m ? Math.max(mx, Number(m[1])) : mx; }, 0) + 1;
+  let code;
+  do { code = `${prefix}${String(n++).padStart(2, '0')}`; } while (taken.has(code));
+  return code;
+}
+
+const lParams = b => ({ p: b.project_id, c: b.layout_code, n: b.name, ta: b.total_area, sa: b.saleable_area, ra: b.road_area, pa: b.park_area, ca: b.common_area, au: b.area_unit || 'SQFT', rm: b.remarks, fc: b.facing || null, rs: roadSides(b.road_sides), lc: b.layouts_count > 1 ? b.layouts_count : null });
 
 r.get('/layouts', requirePerm('layouts.view'), ah(async (req, res) => {
   const w = new Where('l.tenant_id=@t', { t: req.tenantId }).add('l.project_id=?', req.query.project_id).add('l.status=?', req.query.status)
@@ -142,16 +255,27 @@ r.get('/layouts', requirePerm('layouts.view'), ah(async (req, res) => {
       (SELECT COUNT(*) FROM plots x WHERE x.layout_id=l.id AND x.status='AVAILABLE') AS available_count,
       (SELECT MAX(version_no) FROM layout_versions v WHERE v.layout_id=l.id) AS latest_version`,
     from: `FROM layouts l JOIN projects p ON p.id=l.project_id ${w.sql} ${projectScope(req)}`, params: w.params, q: req.query, all: req.query.all === '1',
-    order: sortClause(req.query, { name: 'l.name', code: 'l.layout_code', project: 'p.name' }, 'p.name, l.layout_code'),
+    order: sortClause(req.query, { name: 'l.name', code: 'l.layout_code', project: 'p.name', created: 'l.created_at' }, 'p.name, l.layout_code'),
   });
   res.json(out);
 }));
 
+r.get('/projects/:id/next-layout-code', requirePerm('layouts.create'), ah(async (req, res) => {
+  if (!(await db.one('SELECT id FROM projects WHERE id=@p AND tenant_id=@t', { p: req.params.id, t: req.tenantId }))) throw notFound('Project not found');
+  res.json({ code: await nextLayoutCode(db, req.params.id) });
+}));
+
 r.post('/layouts', requirePerm('layouts.create'), ah(async (req, res) => {
-  const b = parse(layoutSchema, req.body);
+  const b = parse(layoutCreateSchema, req.body);
   if (!(await db.one('SELECT id FROM projects WHERE id=@p AND tenant_id=@t', { p: b.project_id, t: req.tenantId }))) throw badRequest('Project not found');
-  const row = await db.one(`INSERT INTO layouts(tenant_id,project_id,layout_code,name,total_area,saleable_area,road_area,park_area,common_area,area_unit,remarks,created_by)
-    OUTPUT inserted.* VALUES (@t,@p,@c,@n,@ta,@sa,@ra,@pa,@ca,@au,@rm,@u)`, { ...lParams(b), t: req.tenantId, u: req.user.id });
+  assertLayoutParts(b);
+  const row = await withTx(async tx => {
+    await assertLayoutFitsProject(tx, b); // also locks the project row, so two creates cannot take the same code
+    if (!b.layout_code) b.layout_code = await nextLayoutCode(tx, b.project_id);
+    await saveSiteFeatures(tx, b, req.tenantId);
+    return tx.one(`INSERT INTO layouts(tenant_id,project_id,layout_code,name,total_area,saleable_area,road_area,park_area,common_area,area_unit,remarks,facing,road_sides,layouts_count,created_by)
+      OUTPUT inserted.* VALUES (@t,@p,@c,@n,@ta,@sa,@ra,@pa,@ca,@au,@rm,@fc,@rs,@lc,@u)`, { ...lParams(b), t: req.tenantId, u: req.user.id });
+  });
   await audit(req, 'CREATE', 'layout', row.id, null, b);
   res.status(201).json(row);
 }));
@@ -168,6 +292,8 @@ r.get('/layouts/:id', requirePerm('layouts.view'), ah(async (req, res) => {
     (SELECT COUNT(*) FROM plot_boundaries b WHERE b.layout_version_id=v.id) AS mapped_count
     FROM layout_versions v JOIN files f ON f.id=v.file_id LEFT JOIN users u ON u.id=v.created_by WHERE v.layout_id=@l ORDER BY v.version_no DESC`, { l: l.id });
   l.plot_summary = await db.query('SELECT status, COUNT(*) AS count FROM plots WHERE layout_id=@l GROUP BY status', { l: l.id });
+  l.area = await layoutArea(db, l.id);
+  l.project_area = await projectArea(db, l.project_id, { excludeLayoutId: l.id }); // what the rest of the project leaves for this layout
   res.json(l);
 }));
 
@@ -179,8 +305,14 @@ r.put('/layouts/:id', requirePerm('layouts.edit'), ah(async (req, res) => {
     if (plots.n) throw unprocessable('Cannot move a layout that already has plots to another project');
     if (!(await db.one('SELECT id FROM projects WHERE id=@p AND tenant_id=@t', { p: b.project_id, t: req.tenantId }))) throw badRequest('Project not found');
   }
-  await db.exec(`UPDATE layouts SET project_id=@p, layout_code=@c, name=@n, total_area=@ta, saleable_area=@sa, road_area=@ra, park_area=@pa, common_area=@ca,
-    area_unit=@au, remarks=@rm, updated_at=SYSUTCDATETIME(), updated_by=@u WHERE id=@id AND tenant_id=@t`, { ...lParams(b), id: before.id, t: req.tenantId, u: req.user.id });
+  assertLayoutParts(b);
+  await withTx(async tx => {
+    await assertLayoutFitsProject(tx, b, before.id);
+    await assertSaleableCoversPlots(tx, before.id, b);
+    await saveSiteFeatures(tx, b, req.tenantId);
+    await tx.exec(`UPDATE layouts SET project_id=@p, layout_code=@c, name=@n, total_area=@ta, saleable_area=@sa, road_area=@ra, park_area=@pa, common_area=@ca,
+      area_unit=@au, remarks=@rm, facing=@fc, road_sides=@rs, layouts_count=@lc, updated_at=SYSUTCDATETIME(), updated_by=@u WHERE id=@id AND tenant_id=@t`, { ...lParams(b), id: before.id, t: req.tenantId, u: req.user.id });
+  });
   await audit(req, 'UPDATE', 'layout', before.id, before, b);
   res.json({ ok: true });
 }));

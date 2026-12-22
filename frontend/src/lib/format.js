@@ -53,3 +53,9 @@ export const PROJECT_STATUS = ['PLANNING', 'ACTIVE', 'ON_HOLD', 'COMPLETED', 'CL
 export const PLOT_STATUS = ['AVAILABLE', 'UNDER_FOLLOWUP', 'HOLD', 'BOOKED', 'REGISTERED', 'BLOCKED', 'NOT_FOR_SALE'];
 export const ENQUIRY_STATUS = ['NEW', 'CONTACTED', 'INTERESTED', 'SITE_VISIT', 'NEGOTIATION', 'CONVERTED', 'LOST', 'CLOSED'];
 export const BOOKING_STATUS = ['BOOKED', 'AGREEMENT_COMPLETED', 'PARTIALLY_REGISTERED', 'REGISTERED', 'CANCELLATION_PENDING', 'CANCELLED'];
+
+/* ---- Land area: projects, layouts and plots use different units; compare in sq.ft ---- */
+export const SQFT_PER_UNIT = { SQFT: 1, SQM: 10.7639104, ACRE: 43560, CENT: 435.6, HECTARE: 107639.104, GROUND: 2400 };
+export const toSqft = (v, unit) => (v === null || v === undefined || v === '' ? null : Number(v) * (SQFT_PER_UNIT[String(unit || 'SQFT').toUpperCase()] ?? 1));
+export const sqft = v => (v === null || v === undefined ? '-' : `${number(Math.round(v))} sq.ft`);
+export const acres = v => `${(Number(v) / 43560).toLocaleString('en-IN', { maximumFractionDigits: 2 })} acres`;

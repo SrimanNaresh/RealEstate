@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { api, download } from '../lib/api.js';
 import { useAuth } from '../lib/auth.jsx';
 import DocumentsPanel from '../components/DocumentsPanel.jsx';
+import PlotLocation from '../components/PlotLocation.jsx';
 import { EntitySelect, FormModal } from '../components/Form.jsx';
 import { Badge, ConfirmModal, DL, ErrorBox, Field, Kpi, Loading, Modal, PageHead, SimpleTable, Spinner, Tabs, useAsync, useToast } from '../components/ui.jsx';
 import { BASIS_LABEL, PAYMENT_MODES, date, dateTime, label, money, money0, number, today } from '../lib/format.js';
@@ -64,6 +65,7 @@ export default function BookingDetail() {
             { header: 'Amount', num: true, render: p => money(p.amount) }, { header: 'Plot status', render: p => <Badge value={p.plot_status} /> },
             { header: 'Registration', render: p => p.registration_number ? `${p.registration_number} · ${date(p.registration_date)}` : p.is_active ? <span className="badge amber">Pending</span> : `Released ${date(p.released_at)}` },
           ]} foot={<><td colSpan={5}>Gross</td><td className="num">{money(b.gross_amount)}</td><td colSpan={2} /></>} /></div>
+        {(() => { const active = b.plots.filter(p => p.is_active); const ids = (active.length ? active : b.plots).map(p => p.plot_id); return <PlotLocation plotIds={ids} />; })()}
         <div className="grid g2">
           <div className="card"><div className="card-head"><h2>Purchasers</h2></div>
             <SimpleTable rows={b.customers} columns={[{ header: 'Name', render: c => <Link to={`/customers/${c.customer_id}`}>{c.name}</Link> }, { header: 'Mobile', key: 'mobile' },
