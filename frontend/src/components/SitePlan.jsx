@@ -22,14 +22,14 @@ const inner = (a, x0, y0, w, h, m) => {
   const rs = a.roads || ALL_SIDES, has = k => (rs.includes(k) ? m : 0);
   return { x: x0 + has('W'), y: y0 + has('N'), w: w - has('W') - has('E'), h: h - has('N') - has('S') };
 };
-const ROAD = '#5d6166', LAND = '#efe8d2', PLOT = '#f3e1bd', PLOT_EDGE = '#9b7b4c', INK = '#3b2f1e';
+export const ROAD = '#5d6166', LAND = '#efe8d2', PLOT = '#f3e1bd', PLOT_EDGE = '#9b7b4c', INK = '#3b2f1e';
 const CARS = ['#c0392b', '#2e86c1', '#f4f6f7', '#7f8c8d', '#1b4f72'];
 
-function rng(seed) { let s = seed >>> 0 || 1; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
+export function rng(seed) { let s = seed >>> 0 || 1; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const fmt = n => (Math.round(n * 10) / 10).toLocaleString('en-IN');
 
-function Tree({ x, y, r }) {
+export function Tree({ x, y, r }) {
   return (
     <g>
       <circle cx={x + r * 0.25} cy={y + r * 0.3} r={r} fill="#000" opacity="0.18" />
@@ -324,7 +324,7 @@ export default function SitePlan({ sideFt, areas = [], plan = null, free = null,
               <title>{p.title || `Plot ${p.number}`}</title>
               <rect x={x0} y={y0} width={w} height={h} fill={p.ghost ? '#f7f1e2' : PLOT} stroke={PLOT_EDGE} strokeWidth="1" strokeDasharray={p.ghost ? '4 3' : undefined} />
               {p.tint && !p.highlight && <rect x={x0} y={y0} width={w} height={h} fill={p.tint} opacity={p.tintOpacity ?? 0.5} />}
-              {p.highlight && <rect x={x0 + 1.5} y={y0 + 1.5} width={w - 3} height={h - 3} fill="#e8710a" stroke="#ffb703" strokeWidth="3" />}
+              {p.highlight && <rect x={x0 + 1.5} y={y0 + 1.5} width={w - 3} height={h - 3} fill={p.color || '#e8710a'} stroke="#ffb703" strokeWidth="3" />}
               {FRONT[p.facing] && (() => { // the plot's front, on its road: green for North / East (preferred), amber otherwise
                 const t = clamp(Math.min(w, h) * 0.13, 2, 9), side = FRONT[p.facing];
                 const r = { N: [x0, y0, w, t], S: [x0, y0 + h - t, w, t], W: [x0, y0, t, h], E: [x0 + w - t, y0, t, h] }[side];
@@ -432,8 +432,8 @@ export default function SitePlan({ sideFt, areas = [], plan = null, free = null,
           const fs = 15, tw = p.label.length * fs * 0.58 + 18, cx = clamp(x0 + w / 2, tw / 2, U - tw / 2), top = Math.max(y0 - 34, VB0.y + 4);
           return (
             <g key={`h${i}`}>
-              <line x1={x0 + w / 2} y1={y0} x2={cx} y2={top + 24} stroke="#e8710a" strokeWidth="2" />
-              <rect x={cx - tw / 2} y={top} width={tw} height={26} rx={13} fill="#e8710a" stroke="#fff" strokeWidth="2" />
+              <line x1={x0 + w / 2} y1={y0} x2={cx} y2={top + 24} stroke={p.color || '#e8710a'} strokeWidth="2" />
+              <rect x={cx - tw / 2} y={top} width={tw} height={26} rx={13} fill={p.color || '#e8710a'} stroke="#fff" strokeWidth="2" />
               <text x={cx} y={top + 13.5} fontSize={fs} fontWeight="700" fill="#fff" textAnchor="middle" dominantBaseline="middle">{p.label}</text>
             </g>
           );

@@ -9,12 +9,13 @@ import { maybeExport } from '../utils/export.js';
 import { nextNumber, nextCode } from '../utils/numbering.js';
 import { ensureOwned, logEnquiryStatus, setPlotStatus } from '../services/common.js';
 import { scopeFilter } from '../services/scope.js';
+import { plotLabel } from '../services/plotNumbers.js';
 
 const r = Router();
 r.use(requireTenant);
 
 // =================== Customers ===================
-const customerSchema = z.object({
+export const customerSchema = z.object({
   name: zs.reqStr(150), mobile: zs.mobile(), alt_mobile: zs.optMobile(), whatsapp: zs.optMobile(), email: zs.email(),
   address: zs.str(500), city: zs.str(100), state: zs.str(100),
   pincode: z.preprocess(v => (v === '' ? null : v), z.string().regex(/^\d{6}$/, 'must be 6 digits').nullable()).optional(),
@@ -26,7 +27,7 @@ const cParams = b => ({ n: b.name, m: normMobile(b.mobile), am: normMobile(b.alt
   p: b.pincode, ct: b.customer_type || 'INDIVIDUAL', pan: b.pan, it: b.id_proof_type, inum: b.id_proof_number, no: b.notes });
 const enqScope = req => scopeFilter(req, { employeeCol: 'e.assigned_employee_id', brokerCol: 'e.broker_id' });
 
-async function findDuplicates(req, b, excludeId) {
+export async function findDuplicates(req, b, excludeId) {
   return db.query(`SELECT id, customer_code, name, mobile, email FROM customers WHERE tenant_id=@t AND (@x IS NULL OR id<>@x)
     AND (mobile=@m OR alt_mobile=@m OR (@am IS NOT NULL AND mobile=@am) OR (@e IS NOT NULL AND email=@e) OR (@pan IS NOT NULL AND pan=@pan))`,
   { t: req.tenantId, x: excludeId || null, m: normMobile(b.mobile), am: normMobile(b.alt_mobile) || null, e: b.email || null, pan: b.pan || null });
@@ -58,15 +59,17 @@ r.get('/customers', requirePerm('customers.view'), ah(async (req, res) => {
   res.json(out);
 }));
 
+export async function insertCustomer(tx, req, b) {
+  const code = await nextCode(tx, req.tenantId, 'CUSTOMER');
+  return tx.one(`INSERT INTO customers(tenant_id,customer_code,name,mobile,alt_mobile,whatsapp,email,address,city,state,pincode,customer_type,pan,id_proof_type,id_proof_number,notes,created_by)
+    OUTPUT inserted.* VALUES (@t,@code,@n,@m,@am,@w,@e,@a,@c,@s,@p,@ct,@pan,@it,@inum,@no,@u)`, { ...cParams(b), t: req.tenantId, code, u: req.user.id });
+}
+
 r.post('/customers', requirePerm('customers.create'), ah(async (req, res) => {
   const b = parse(customerSchema, req.body);
   const dups = await findDuplicates(req, b);
   if (dups.length && !b.confirm_duplicate) return res.status(409).json({ error: { code: 'POSSIBLE_DUPLICATE', message: 'Possible duplicate customer found. Confirm to create anyway.', details: dups } });
-  const row = await withTx(async tx => {
-    const code = await nextCode(tx, req.tenantId, 'CUSTOMER');
-    return tx.one(`INSERT INTO customers(tenant_id,customer_code,name,mobile,alt_mobile,whatsapp,email,address,city,state,pincode,customer_type,pan,id_proof_type,id_proof_number,notes,created_by)
-      OUTPUT inserted.* VALUES (@t,@code,@n,@m,@am,@w,@e,@a,@c,@s,@p,@ct,@pan,@it,@inum,@no,@u)`, { ...cParams(b), t: req.tenantId, code, u: req.user.id });
-  });
+  const row = await withTx(tx => insertCustomer(tx, req, b));
   await audit(req, 'CREATE', 'customer', row.id, null, b);
   res.status(201).json(row);
 }));
@@ -91,21 +94,21 @@ r.get('/customers/:id', requirePerm('customers.view'), ah(async (req, res) => {
   const p = { c: c.id, t: req.tenantId };
   c.enquiries = await db.query(`SELECT e.*, ls.source_name, em.name AS employee_name, br.name AS broker_name FROM enquiries e LEFT JOIN lead_sources ls ON ls.id=e.source_id
     LEFT JOIN employees em ON em.id=e.assigned_employee_id LEFT JOIN brokers br ON br.id=e.broker_id WHERE e.customer_id=@c AND e.tenant_id=@t ORDER BY e.enquiry_date DESC`, p);
-  c.interests = await db.query(`SELECT ei.*, e.enquiry_number, pr.name AS project_name, l.name AS layout_name, pl.site_number, pl.status AS plot_status FROM enquiry_interests ei
-    JOIN enquiries e ON e.id=ei.enquiry_id LEFT JOIN projects pr ON pr.id=ei.project_id LEFT JOIN layouts l ON l.id=ei.layout_id LEFT JOIN plots pl ON pl.id=ei.plot_id
+  c.interests = await db.query(`SELECT ei.*, e.enquiry_number, pr.name AS project_name, l.name AS layout_name, pln.plot_label AS site_number, pl.status AS plot_status FROM enquiry_interests ei
+    JOIN enquiries e ON e.id=ei.enquiry_id LEFT JOIN projects pr ON pr.id=ei.project_id LEFT JOIN layouts l ON l.id=ei.layout_id LEFT JOIN plots pl ON pl.id=ei.plot_id ${plotLabel('pl')}
     WHERE e.customer_id=@c AND e.tenant_id=@t`, p);
   c.followups = await db.query(`SELECT f.*, e.enquiry_number, em.name AS employee_name FROM followups f JOIN enquiries e ON e.id=f.enquiry_id LEFT JOIN employees em ON em.id=f.employee_id
     WHERE e.customer_id=@c AND f.tenant_id=@t ORDER BY COALESCE(f.completed_at, f.scheduled_at) DESC`, p);
   c.site_visits = await db.query(`SELECT sv.*, pr.name AS project_name, em.name AS employee_name FROM site_visits sv JOIN projects pr ON pr.id=sv.project_id LEFT JOIN employees em ON em.id=sv.employee_id
     WHERE sv.customer_id=@c AND sv.tenant_id=@t ORDER BY sv.visit_date DESC`, p);
   c.bookings = await db.query(`SELECT b.id, b.booking_number, b.booking_date, b.status, b.final_amount, pr.name AS project_name, l.name AS layout_name, bc.ownership_share, bc.purchaser_type,
-    (SELECT STRING_AGG(pl.site_number, ', ') FROM booking_plots bp JOIN plots pl ON pl.id=bp.plot_id WHERE bp.booking_id=b.id) AS plots
+    (SELECT STRING_AGG(pln.plot_label, ', ') FROM booking_plots bp JOIN plots pl ON pl.id=bp.plot_id ${plotLabel('pl')} WHERE bp.booking_id=b.id) AS plots
     FROM booking_customers bc JOIN bookings b ON b.id=bc.booking_id JOIN projects pr ON pr.id=b.project_id JOIN layouts l ON l.id=b.layout_id
     WHERE bc.customer_id=@c AND b.tenant_id=@t ORDER BY b.booking_date DESC`, p);
   c.receipts = await db.query('SELECT id, receipt_number, receipt_date, amount, payment_mode, reference_number, status FROM receipts WHERE customer_id=@c AND tenant_id=@t ORDER BY receipt_date DESC', p);
   c.refunds = await db.query('SELECT id, refund_number, refund_date, amount, status, reason FROM refunds WHERE customer_id=@c AND tenant_id=@t ORDER BY refund_date DESC', p);
-  c.registrations = await db.query(`SELECT rg.*, b.booking_number, pl.site_number FROM registrations rg JOIN bookings b ON b.id=rg.booking_id JOIN booking_plots bp ON bp.id=rg.booking_plot_id
-    JOIN plots pl ON pl.id=bp.plot_id WHERE b.customer_id=@c AND rg.tenant_id=@t ORDER BY rg.registration_date DESC`, p);
+  c.registrations = await db.query(`SELECT rg.*, b.booking_number, pln.plot_label AS site_number FROM registrations rg JOIN bookings b ON b.id=rg.booking_id JOIN booking_plots bp ON bp.id=rg.booking_plot_id
+    JOIN plots pl ON pl.id=bp.plot_id ${plotLabel('pl')} WHERE b.customer_id=@c AND rg.tenant_id=@t ORDER BY rg.registration_date DESC`, p);
   res.json(c);
 }));
 
@@ -171,7 +174,7 @@ r.get('/enquiries', requirePerm('enquiries.view'), ah(async (req, res) => {
   if (q.open === '1') w.raw("e.status NOT IN ('CONVERTED','LOST','CLOSED')");
   const out = await paginate(db, {
     select: `e.*, c.name AS customer_name, c.mobile AS customer_mobile, ls.source_name, em.name AS employee_name, br.name AS broker_name,
-      (SELECT STRING_AGG(CONCAT(pr.name, COALESCE(' #'+pl.site_number,'')), ', ') FROM enquiry_interests ei JOIN projects pr ON pr.id=ei.project_id LEFT JOIN plots pl ON pl.id=ei.plot_id WHERE ei.enquiry_id=e.id) AS interests,
+      (SELECT STRING_AGG(CONCAT(pr.name, COALESCE(' #'+pln.plot_label,'')), ', ') FROM enquiry_interests ei JOIN projects pr ON pr.id=ei.project_id LEFT JOIN plots pl ON pl.id=ei.plot_id ${plotLabel('pl')} WHERE ei.enquiry_id=e.id) AS interests,
       (SELECT MIN(f.scheduled_at) FROM followups f WHERE f.enquiry_id=e.id AND f.status='PENDING') AS next_followup_at`,
     from: `FROM enquiries e JOIN customers c ON c.id=e.customer_id LEFT JOIN lead_sources ls ON ls.id=e.source_id LEFT JOIN employees em ON em.id=e.assigned_employee_id
       LEFT JOIN brokers br ON br.id=e.broker_id ${w.sql}`, params: w.params, q, all: q.all === '1',
@@ -221,8 +224,8 @@ async function getEnquiry(req, id, runner = db) {
 r.get('/enquiries/:id', requirePerm('enquiries.view'), ah(async (req, res) => {
   const e = await getEnquiry(req, req.params.id);
   const p = { e: e.id, t: req.tenantId };
-  e.interests = await db.query(`SELECT ei.*, pr.name AS project_name, l.name AS layout_name, pl.site_number, pl.status AS plot_status, pl.area_sqft
-    FROM enquiry_interests ei LEFT JOIN projects pr ON pr.id=ei.project_id LEFT JOIN layouts l ON l.id=ei.layout_id LEFT JOIN plots pl ON pl.id=ei.plot_id WHERE ei.enquiry_id=@e`, p);
+  e.interests = await db.query(`SELECT ei.*, pr.name AS project_name, l.name AS layout_name, pln.plot_label AS site_number, pl.status AS plot_status, pl.area_sqft
+    FROM enquiry_interests ei LEFT JOIN projects pr ON pr.id=ei.project_id LEFT JOIN layouts l ON l.id=ei.layout_id LEFT JOIN plots pl ON pl.id=ei.plot_id ${plotLabel('pl')} WHERE ei.enquiry_id=@e`, p);
   e.followups = await db.query(`SELECT f.*, em.name AS employee_name, u.name AS created_by_name FROM followups f LEFT JOIN employees em ON em.id=f.employee_id LEFT JOIN users u ON u.id=f.created_by
     WHERE f.enquiry_id=@e ORDER BY COALESCE(f.completed_at, f.scheduled_at) DESC`, p);
   e.assignments = await db.query(`SELECT a.*, em.name AS employee_name, pe.name AS previous_employee_name, u.name AS assigned_by_name FROM enquiry_assignments a
@@ -427,7 +430,7 @@ r.get('/site-visits', requirePerm('site_visits.view'), ah(async (req, res) => {
   if (q.view === 'missed') w.raw("sv.status='SCHEDULED' AND sv.visit_date < CAST(SYSUTCDATETIME() AS DATE)");
   const out = await paginate(db, {
     select: `sv.*, c.name AS customer_name, c.mobile AS customer_mobile, pr.name AS project_name, em.name AS employee_name, br.name AS broker_name, e.enquiry_number,
-      (SELECT STRING_AGG(pl.site_number, ', ') FROM site_visit_plots svp JOIN plots pl ON pl.id=svp.plot_id WHERE svp.site_visit_id=sv.id) AS plots,
+      (SELECT STRING_AGG(pln.plot_label, ', ') FROM site_visit_plots svp JOIN plots pl ON pl.id=svp.plot_id ${plotLabel('pl')} WHERE svp.site_visit_id=sv.id) AS plots,
       (SELECT STRING_AGG(CAST(svp.plot_id AS NVARCHAR(40)), ',') FROM site_visit_plots svp WHERE svp.site_visit_id=sv.id) AS plot_ids,
       CASE WHEN EXISTS (SELECT 1 FROM bookings b WHERE b.customer_id=sv.customer_id AND b.project_id=sv.project_id AND b.booking_date >= CAST(sv.visit_date AS DATE) AND b.status<>'CANCELLED') THEN 1 ELSE 0 END AS converted`,
     from: `FROM site_visits sv JOIN customers c ON c.id=sv.customer_id JOIN projects pr ON pr.id=sv.project_id LEFT JOIN employees em ON em.id=sv.employee_id

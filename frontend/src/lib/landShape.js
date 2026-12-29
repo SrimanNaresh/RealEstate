@@ -10,7 +10,6 @@ export const SIDE_UNITS = {
 };
 export const SIDES = [['n', 'North'], ['e', 'East'], ['s', 'South'], ['w', 'West']];
 const SQFT_PER_CENT = 435.6;
-const SQFT_PER_ACRE = 43560;
 
 const num = v => (v === '' || v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Number(v));
 
@@ -67,5 +66,62 @@ export function solveShape(shape) {
     width: Math.max(...pts.map(q => q.x)), depth: Math.max(...pts.map(q => q.y)) };
 }
 
+/**
+ * The solved land's sides, clockwise from the North: { key, a, b (corners), ux, uy (along), nx, ny (outward), mid, len, ra, rb }.
+ * ra / rb: 0, or at an inward (reflex) corner tan(half the turn), where a line d outside this side meets the next side's
+ * line d * ra (d * rb) before the corner.
+ */
+export function shapeEdges({ pts }) {
+  const e = [0, 1, 2, 3].map(i => {
+    const a = pts[i], b = pts[(i + 1) % 4], dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy), ux = dx / len, uy = dy / len;
+    return { key: ['N', 'E', 'S', 'W'][i], a, b, ux, uy, nx: uy, ny: -ux, mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, len };
+  });
+  const reflex = (p, q) => (p.ux * q.uy - p.uy * q.ux < -1e-9 ? Math.tan(Math.acos(Math.max(-1, Math.min(1, p.ux * q.ux + p.uy * q.uy))) / 2) : 0);
+  return e.map((g, i) => ({ ...g, ra: reflex(e[(i + 3) % 4], g), rb: reflex(g, e[(i + 1) % 4]) }));
+}
+
+const polyArea = p => p.reduce((s, q, i) => { const r = p[(i + 1) % p.length]; return s + q.x * r.y - r.x * q.y; }, 0) / 2;
+/** Where a polygon's label goes: its centre of area. */
+export function polyCentre(p) {
+  const a = polyArea(p);
+  const sum = k => p.reduce((s, q, i) => { const r = p[(i + 1) % p.length]; return s + (q[k] + r[k]) * (q.x * r.y - r.x * q.y); }, 0) / (6 * a);
+  return { x: sum('x'), y: sum('y') };
+}
+/** The part of a polygon on one side of the line axis = at (sign 1: below it, -1: above it). */
+const clip = (p, axis, at, sign) => p.flatMap((q, i) => {
+  const r = p[(i + 1) % p.length], a = (q[axis] - at) * sign, b = (r[axis] - at) * sign, t = a / (a - b);
+  return [...(a <= 0 ? [q] : []), ...(a * b < 0 ? [{ x: q.x + (r.x - q.x) * t, y: q.y + (r.y - q.y) * t }] : [])];
+});
+/** Cut an area off a polygon, from the west (axis x) or the north (axis y): [the piece, the rest]. */
+const cutOff = (p, axis, area) => {
+  let lo = Math.min(...p.map(q => q[axis])), hi = Math.max(...p.map(q => q[axis]));
+  for (let i = 0; i < 50; i++) { const mid = (lo + hi) / 2; if (polyArea(clip(p, axis, mid, 1)) < area) lo = mid; else hi = mid; }
+  return [clip(p, axis, hi, 1), clip(p, axis, hi, -1)];
+};
+/**
+ * The solved land divided into layouts the way the planner's square is (Land3D cutLand), each keeping its exact share of the area:
+ * a 'vertical' item starts a new column west to east, a 'horizontal' one stacks south of the one before it.
+ * items: [{ f: share of the land 0–1, dir }]. Returns { parts: [corners per item, or null], free: the corners left over, or null }.
+ */
+export function divideShape(solved, items) {
+  const cols = [], parts = items.map(() => null), min = solved.area * 1e-4;
+  items.forEach((it, i) => { if (it.dir === 'horizontal' && cols.length) cols[cols.length - 1].push(i); else cols.push([i]); });
+  let rest = solved.pts, left = solved.area;
+  cols.forEach(col => {
+    const want = Math.min(left, col.reduce((s, i) => s + items[i].f, 0) * solved.area);
+    if (want < min) return;
+    let piece = rest;
+    if (left - want > min) [piece, rest] = cutOff(rest, 'x', want); else rest = null;
+    left = rest ? left - want : 0;
+    let inCol = want;
+    col.forEach(i => {
+      const a = Math.min(inCol, items[i].f * solved.area);
+      if (a < min || !piece) return;
+      if (inCol - a > min) [parts[i], piece] = cutOff(piece, 'y', a); else { parts[i] = piece; piece = null; }
+      inCol -= a;
+    });
+  });
+  return { parts, free: rest };
+}
+
 export const cents = sqft => sqft / SQFT_PER_CENT;
-export const acres = sqft => sqft / SQFT_PER_ACRE;

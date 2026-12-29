@@ -69,7 +69,7 @@ export default function BookingNew() {
     } catch (e) { setErr(e); } finally { setBusy(false); }
   };
   const shareTotal = customers.reduce((s, c) => s + (Number(c.ownership_share) || 0), 0);
-  const visiblePlots = plots.filter(p => (['AVAILABLE', 'UNDER_FOLLOWUP', 'HOLD'].includes(p.status) || sel[p.id]) && (!plotQ || p.site_number.toLowerCase().includes(plotQ.toLowerCase())));
+  const visiblePlots = plots.filter(p => (['AVAILABLE', 'UNDER_FOLLOWUP', 'HOLD'].includes(p.status) || sel[p.id]) && (!plotQ || p.plot_label.toLowerCase().includes(plotQ.toLowerCase())));
 
   return (
     <>
@@ -94,8 +94,8 @@ export default function BookingNew() {
                     const s = sel[p.id];
                     return (
                       <tr key={p.id}>
-                        <td><input type="checkbox" checked={!!s} aria-label={`Select plot ${p.site_number}`} onChange={e => setSel(x => { const n = { ...x }; if (e.target.checked) n[p.id] = { rate: Number(p.special_rate || p.standard_rate), agreed_area: '' }; else delete n[p.id]; return n; })} /></td>
-                        <td><strong>{p.site_number}</strong></td><td className="num">{number(p.area_sqft)}</td><td>{label(p.facing)}</td><td><Badge value={p.status} /></td>
+                        <td><input type="checkbox" checked={!!s} aria-label={`Select plot ${p.plot_label}`} onChange={e => setSel(x => { const n = { ...x }; if (e.target.checked) n[p.id] = { rate: Number(p.special_rate || p.standard_rate), agreed_area: '' }; else delete n[p.id]; return n; })} /></td>
+                        <td><strong>{p.plot_label}</strong></td><td className="num">{number(p.area_sqft)}</td><td>{label(p.facing)}</td><td><Badge value={p.status} /></td>
                         <td className="num">{money0(p.special_rate || p.standard_rate)}</td>
                         <td>{s && <input type="number" className="input" style={{ width: 110 }} value={s.rate} onChange={e => setSel(x => ({ ...x, [p.id]: { ...s, rate: e.target.value } }))} />}</td>
                         <td>{s && <input type="number" className="input" style={{ width: 100 }} placeholder={number(p.area_sqft)} value={s.agreed_area} onChange={e => setSel(x => ({ ...x, [p.id]: { ...s, agreed_area: e.target.value } }))} />}</td>

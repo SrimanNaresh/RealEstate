@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { PLOT_COLORS, label } from '../lib/format.js';
+import { PLOT_COLORS, label, saleStatus } from '../lib/format.js';
 
 export const centroid = poly => {
   let x = 0, y = 0; for (const [a, b] of poly) { x += a; y += b; } return [x / poly.length, y / poly.length];
@@ -35,14 +35,14 @@ export default function PlotMap({ version, regions, plots, selected, onSelect, d
               const p = byId[rg.plot_id.toLowerCase()];
               const pts = rg.polygon.map(([x, y]) => `${x * W},${y * H}`).join(' ');
               const sel = selected && selected.toLowerCase() === rg.plot_id.toLowerCase();
-              const color = PLOT_COLORS[p?.status] || '#1f6feb';
+              const color = PLOT_COLORS[saleStatus(p)] || '#1f6feb';
               const [cx, cy] = centroid(rg.polygon);
               const faded = dim && p && !dim(p);
               return (
                 <g key={rg.plot_id} onClick={onSelect ? e => { e.stopPropagation(); onSelect(rg.plot_id); } : undefined} style={{ cursor: onSelect ? 'pointer' : undefined }}>
-                  <title>{p ? `Plot ${p.site_number} · ${label(p.status)}${p.area_sqft ? ` · ${Number(p.area_sqft)} sq.ft` : ''}` : rg.plot_id}</title>
+                  <title>{p ? `Plot ${p.plot_label || p.site_number} · ${label(saleStatus(p))}${p.area_sqft ? ` · ${Number(p.area_sqft)} sq.ft` : ''}` : rg.plot_id}</title>
                   <polygon points={pts} fill={color} fillOpacity={faded ? 0.08 : sel ? 0.65 : 0.4} stroke={sel ? '#000' : color} strokeWidth={sel ? fs * 0.25 : fs * 0.1} />
-                  {p && <text x={cx * W} y={cy * H} fontSize={fs} textAnchor="middle" dominantBaseline="central" fill="#111" stroke="#fff" strokeWidth={fs * 0.15} paintOrder="stroke" style={{ pointerEvents: 'none', fontWeight: 600 }}>{p.site_number}</text>}
+                  {p && <text x={cx * W} y={cy * H} fontSize={fs} textAnchor="middle" dominantBaseline="central" fill="#111" stroke="#fff" strokeWidth={fs * 0.15} paintOrder="stroke" style={{ pointerEvents: 'none', fontWeight: 600 }}>{p.plot_label || p.site_number}</text>}
                 </g>
               );
             })}

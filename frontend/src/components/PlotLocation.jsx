@@ -19,10 +19,13 @@ export function PlotLocationView({ plots }) {
     if (!byLayout.has(k)) byLayout.set(k, { layoutId: p.layout_id, layoutName: p.layout_name, plots: [] });
     byLayout.get(k).plots.push(p);
   });
-  const names = list => list.map(p => p.site_number).join(', ');
+  const names = list => list.map(p => p.plot_label || p.site_number).join(', ');
   const plural = plots.length > 1;
 
-  const current = Object.fromEntries([...byLayout.entries()].map(([k, g]) => [k, `plot${g.plots.length > 1 ? 's' : ''} ${names(g.plots)} here`]));
+  // only the part of the layout a plot is in is marked
+  const byPart = new Map();
+  plots.forEach(p => { const k = `${String(p.layout_id).toLowerCase()}|${Number(p.layout_part) || 1}`; byPart.set(k, [...(byPart.get(k) || []), p]); });
+  const current = Object.fromEntries([...byPart.entries()].map(([k, list]) => [k, `plot${list.length > 1 ? 's' : ''} ${names(list)} here`]));
   const projectView = project
     ? <ProjectLand3D project={project} focusIds={plots.map(p => p.id)} current={current} height={360}
         title={`${project.name} · ${number(project.total_area)} ${label(project.area_unit || 'ACRE').toLowerCase()}`} />

@@ -6,7 +6,7 @@
 // A parent with no area entered (null / 0) sets no limit.
 import { unprocessable } from '../utils/errors.js';
 
-export const SQFT_PER_UNIT = { SQFT: 1, SQM: 10.7639104, ACRE: 43560, CENT: 435.6, HECTARE: 107639.104, GROUND: 2400 };
+export const SQFT_PER_UNIT = { SQFT: 1, SQM: 10.7639104, ACRE: 43560, CENT: 435.6, HECTARE: 107639.104, ARE: 1076.39104, GROUND: 2400 };
 const EPS = 0.5; // sq.ft tolerance for unit-conversion rounding
 
 export const toSqft = (value, unit) => {

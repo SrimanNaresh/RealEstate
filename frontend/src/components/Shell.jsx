@@ -44,6 +44,10 @@ export const NAV = [
     { to: '/layouts', label: 'Layouts', icon: 'map', perm: 'layouts.view', sub: [{ to: '/layouts/new', label: 'New layout', perm: 'layouts.create' }] },
     { to: '/plots', label: 'Plots', icon: 'grid', perm: 'plots.view', sub: [{ to: '/plots/new', label: 'Add plot', perm: 'plots.create' }, { to: '/plots/plan', label: 'Plan plots' }] },
   ] },
+  { group: 'Sell plot', items: [
+    { to: '/sell', label: 'Sell a plot', icon: 'handshake', perm: 'bookings.create', noList: true },
+    { to: '/plot-sales', label: 'Sold & booked plots', icon: 'map', perm: 'plots.view', noList: true },
+  ] },
   { group: 'Sales CRM', items: [
     { to: '/customers', label: 'Customers', icon: 'users', perm: 'customers.view' },
     { to: '/enquiries', label: 'Enquiries', icon: 'flag', perm: 'enquiries.view' },
@@ -86,8 +90,12 @@ function TopMenu({ groups, path, isActive }) {
     document.addEventListener('mousedown', away); document.addEventListener('keydown', esc);
     return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', esc); };
   }, [openG]);
+  // choosing a page closes the drop-down, also when it is the page already open (the path does not change then);
+  // so does moving on to the page with the keyboard
+  const chosen = e => { if (e.target.closest('a')) setOpenG(null); };
+  const left = e => { if (e.relatedTarget && !box.current?.contains(e.relatedTarget)) setOpenG(null); };
   return (
-    <nav className="topnav" ref={box} aria-label="Main menu">
+    <nav className="topnav" ref={box} aria-label="Main menu" onClick={chosen} onBlur={left}>
       {groups.map(g => (g.items.length === 1
         ? <NavLink key={g.group} to={g.items[0].to} end={g.items[0].end} className="topnav-item"><Icon name={g.items[0].icon} />{g.items[0].label}</NavLink>
         : (
@@ -104,6 +112,9 @@ function TopMenu({ groups, path, isActive }) {
 /** Colours of the cards in a top-menu panel, in turn: [icon from, icon to, top line]. */
 const CARD_TONES = [['#4f46e5', '#7c83f7'], ['#059669', '#34c38f'], ['#d97706', '#f5b041'], ['#0284c7', '#38bdf8'], ['#db2777', '#f472b6'], ['#7c3aed', '#a78bfa']];
 
+/** A card's links: the page's own links (New …) first, List last. */
+const withList = i => [...(i.sub || []), { to: i.to, label: i.noList ? 'Open' : 'List', end: true }];
+
 /** Top-menu drop-down: the group's name, how many pages and a search box, then a card per page with its links (List, New …). */
 function MegaPanel({ group, isActive }) {
   const [q, setQ] = useState('');
@@ -118,7 +129,7 @@ function MegaPanel({ group, isActive }) {
   const search = useRef(null);
   useEffect(() => { search.current?.focus({ preventScroll: true }); }, []);
   const needle = q.trim().toLowerCase();
-  const cards = group.items.map((i, n) => ({ ...i, tone: CARD_TONES[n % CARD_TONES.length], links: [{ to: i.to, label: 'List', end: true }, ...(i.sub || [])] }))
+  const cards = group.items.map((i, n) => ({ ...i, tone: CARD_TONES[n % CARD_TONES.length], links: withList(i) }))
     .map(c => (!needle || c.label.toLowerCase().includes(needle) ? c : { ...c, links: c.links.filter(x => x.label.toLowerCase().includes(needle)) }))
     .filter(c => c.links.length);
   return (
@@ -144,7 +155,7 @@ function MegaPanel({ group, isActive }) {
 }
 
 /** Icon of each menu group in the side menu (a group of one shows its item's own icon). */
-const GROUP_ICON = { Platform: 'shield', Overview: 'home', Inventory: 'building', 'Sales CRM': 'users', Transactions: 'wallet', 'Partners & team': 'handshake', Insights: 'chart', Administration: 'gear' };
+const GROUP_ICON = { 'Sell plot': 'handshake', Platform: 'shield', Overview: 'home', Inventory: 'building', 'Sales CRM': 'users', Transactions: 'wallet', 'Partners & team': 'handshake', Insights: 'chart', Administration: 'gear' };
 
 export default function Shell() {
   const { me, can, logout, switchTenant } = useAuth();

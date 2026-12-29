@@ -192,6 +192,16 @@ export function freeNumbers(taken) {
 }
 
 /**
+ * The plot numbers in use in one part of a layout (numbers restart at 1 in each part). plots: the layout's plots; nParts: how many it is split into.
+ * A part numbered on from another one (17, 18 … after 1–16) keeps doing so: the lower numbers count as used. The API does the same (services/plotNumbers.js).
+ */
+export function takenNumbers(plots, part, nParts) {
+  const nos = nParts === 1 ? plots : plots.filter(p => (Number(p.layout_part) || 1) === part), own = nos.map(p => p.site_number);
+  const first = Math.min(...own.map(x => parseInt(x, 10)).filter(Number.isFinite));
+  return Number.isFinite(first) ? [...own, ...plots.map(p => p.site_number).filter(x => parseInt(x, 10) < first)] : own;
+}
+
+/**
  * Plots in plot-number order, so the plan numbers them in sequence (1, 2, 3 … along the rows):
  * a missing number below the highest one here gets an empty plot of `size` in its place ({ kind: 'slot', number }),
  * unless another part of the layout already uses that number (taken). Non-numeric plot numbers (10A …) go last.

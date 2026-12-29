@@ -9,13 +9,15 @@ import { paginate, sortClause, Where } from '../utils/query.js';
 import { maybeExport } from '../utils/export.js';
 import { signedDownloadUrl } from './files.js';
 import { SQFT_PER_UNIT, toSqft, assertLayoutFitsProject, assertLayoutParts, assertProjectCoversLayouts, assertSaleableCoversPlots, layoutArea, projectArea } from '../services/area.js';
+import { plotLabel } from '../services/plotNumbers.js';
+import { saleStatusSql } from '../services/common.js';
 
 const r = Router();
 r.use(requireTenant);
 
 const optEnum = vals => z.preprocess(v => (v === '' || v === undefined ? null : v), z.enum(vals).nullable()).optional();
 // Planned layouts of the land, each with its own area and unit (saved as JSON; a JSON string is accepted too, as GET returns it).
-const LAYOUT_UNITS = ['SQFT', 'SQM', 'CENT', 'ACRE', 'GROUND', 'HECTARE'];
+const LAYOUT_UNITS = ['SQFT', 'SQM', 'CENT', 'ACRE', 'GROUND', 'HECTARE', 'ARE'];
 const layoutPlan = z.preprocess(v => {
   if (v === '' || v === undefined || v === null) return null;
   if (typeof v === 'string') { try { return JSON.parse(v); } catch { return v; } }
@@ -47,6 +49,18 @@ const projectSchema = z.object({
   survey_type: optEnum(['SF', 'TS']), ward_block: zs.str(100), patta_numbers: zs.str(500),
   land_classification: optEnum(['DRY', 'WET', 'NATHAM', 'MANAVARI', 'OTHER']),
   conversion_order_number: zs.str(100), conversion_order_date: zs.date(), rera_valid_until: zs.date(),
+  approval_status: optEnum(['NOT_APPLIED', 'SUBMITTED', 'UNDER_REVIEW', 'APPROVED', 'REJECTED', 'RETURNED', 'EXPIRED']),
+  conversion_status: optEnum(['NOT_REQUIRED', 'NOT_APPLIED', 'SUBMITTED', 'UNDER_REVIEW', 'APPROVED', 'REJECTED']),
+  rera_applicability: optEnum(['TO_BE_VERIFIED', 'APPLICABLE', 'NOT_APPLICABLE']),
+  rera_status: optEnum(['NOT_APPLIED', 'SUBMITTED', 'UNDER_REVIEW', 'REGISTERED', 'REJECTED', 'EXPIRED']),
+  parent_document_type: optEnum(['SALE_DEED', 'GIFT_DEED', 'PARTITION_DEED', 'SETTLEMENT_DEED', 'RELEASE_DEED', 'POWER_OF_ATTORNEY', 'OTHER']),
+  parent_document_number: zs.str(100), parent_registration_year: z.preprocess(v => (v === '' || v === null || v === undefined ? null : Number(v)), z.number().int().min(1800).max(2200).nullable()).optional(),
+  parent_registration_date: zs.date(), registered_extent: zs.nonNeg(),
+  registered_extent_unit: optEnum(['SQFT', 'SQM', 'CENT', 'ACRE', 'GROUND', 'HECTARE', 'ARE']),
+  registered_consideration_value: zs.nonNeg(),
+  ec_status: optEnum(['NOT_AVAILABLE', 'REQUESTED', 'RECEIVED', 'VERIFIED_CLEAR', 'VERIFIED_WITH_ENTRIES', 'REVIEW_REQUIRED']),
+  ec_period_from: zs.date(), ec_period_to: zs.date(),
+  legal_verification_status: optEnum(['NOT_STARTED', 'IN_PROGRESS', 'CLEARED', 'ISSUES_FOUND', 'REVIEW_REQUIRED']),
   sro_office: zs.str(150), registration_district: zs.str(100), guideline_value: zs.nonNeg(), expected_completion_date: zs.date(),
   road_sides: zs.str(20), entrance_side: optEnum(['N', 'E', 'S', 'W']),
   layout_plan: layoutPlan,
@@ -60,12 +74,16 @@ const pParams = b => ({ c: b.project_code, n: b.name, pt: b.project_type, l: b.l
   ad: b.approval_date, rn: b.rera_number, rd: b.rera_date, de: b.description, s: b.status,
   lm: b.landmark, pin: b.pincode, mu: b.map_url, fk: b.firka, sty: b.survey_type || null, wb: b.ward_block, pat: b.patta_numbers,
   lc: b.land_classification || null, con: b.conversion_order_number, cod: b.conversion_order_date, rvu: b.rera_valid_until,
+  aps: b.approval_status || null, cos: b.conversion_status || null, rapp: b.rera_applicability || null, rstat: b.rera_status || null,
+  pdt: b.parent_document_type || null, pdn: b.parent_document_number, pry: b.parent_registration_year, prd: b.parent_registration_date,
+  re: b.registered_extent, reu: b.registered_extent_unit || null, rcv: b.registered_consideration_value,
+  ecs: b.ec_status || null, ecf: b.ec_period_from, ect: b.ec_period_to, lvs: b.legal_verification_status || null,
   sro: b.sro_office, rgd: b.registration_district, gv: b.guideline_value, ecd: b.expected_completion_date, rs: roadSides(b.road_sides), ent: b.entrance_side || null, ls: b.land_shape ? JSON.stringify(b.land_shape) : null,
   lp: b.layout_plan?.length ? JSON.stringify(b.layout_plan.map(x => ({ name: x.name || null, area: x.area, unit: x.unit, dir: x.dir, facing: x.facing || null, roads: x.roads == null ? null : (roadSides(x.roads) || '') }))) : null });
 /** 'n, s ,x' → 'N,S' (only N E S W, each once, in that order); null when none. */
 function roadSides(v) { const set = new Set(String(v || '').toUpperCase().split(/[^NESW]+/).filter(Boolean)); return ['N', 'E', 'S', 'W'].filter(x => set.has(x)).join(',') || null; }
-const TN_COLS = 'landmark,pincode,map_url,firka,survey_type,ward_block,patta_numbers,land_classification,conversion_order_number,conversion_order_date,rera_valid_until,sro_office,registration_district,guideline_value,expected_completion_date,road_sides,layout_plan,entrance_side';
-const TN_VALS = '@lm,@pin,@mu,@fk,@sty,@wb,@pat,@lc,@con,@cod,@rvu,@sro,@rgd,@gv,@ecd,@rs,@lp,@ent';
+const TN_COLS = 'landmark,pincode,map_url,firka,survey_type,ward_block,patta_numbers,land_classification,conversion_order_number,conversion_order_date,rera_valid_until,approval_status,conversion_status,rera_applicability,rera_status,parent_document_type,parent_document_number,parent_registration_year,parent_registration_date,registered_extent,registered_extent_unit,registered_consideration_value,ec_status,ec_period_from,ec_period_to,legal_verification_status,sro_office,registration_district,guideline_value,expected_completion_date,road_sides,layout_plan,entrance_side';
+const TN_VALS = '@lm,@pin,@mu,@fk,@sty,@wb,@pat,@lc,@con,@cod,@rvu,@aps,@cos,@rapp,@rstat,@pdt,@pdn,@pry,@prd,@re,@reu,@rcv,@ecs,@ecf,@ect,@lvs,@sro,@rgd,@gv,@ecd,@rs,@lp,@ent';
 const TN_SET = TN_COLS.split(',').map((c, i) => `${c}=${TN_VALS.split(',')[i]}`).join(',');
 // projects.land_shape comes with migration 011: until it is applied the four sides are simply not saved (projects still save)
 let landShapeReady = false;
@@ -318,7 +336,13 @@ r.put('/layouts/:id', requirePerm('layouts.edit'), ah(async (req, res) => {
     if (!(await db.one('SELECT id FROM projects WHERE id=@p AND tenant_id=@t', { p: b.project_id, t: req.tenantId }))) throw badRequest('Project not found');
   }
   assertLayoutParts(b);
+  const count = b.layouts_count > 1 ? b.layouts_count : 1;
   await withTx(async tx => {
+    // fewer parts: none that goes may still have plots (their numbers are only unique within a part)
+    if (count < (before.layouts_count || 1)) {
+      const { n } = await tx.one('SELECT MAX(COALESCE(layout_part,1)) AS n FROM plots WHERE layout_id=@l', { l: before.id });
+      if (n > count) throw unprocessable(`No. of layouts cannot be reduced to ${count}: plots are already saved in no. ${n} of the ${before.layouts_count} it is split into.`);
+    }
     await assertLayoutFitsProject(tx, b, before.id);
     await assertSaleableCoversPlots(tx, before.id, b);
     await saveSiteFeatures(tx, b, req.tenantId);
@@ -384,10 +408,10 @@ async function pickVersion(req, l) {
 r.get('/layouts/:id/map', requirePerm('layouts.view', 'plots.view'), ah(async (req, res) => {
   const l = await getLayout(req, req.params.id);
   const v = await pickVersion(req, l);
-  const plots = await db.query(`SELECT p.id, p.site_number, p.area_sqft, p.length_ft, p.width_ft, p.facing, p.road_width_ft, p.plot_type, p.standard_rate, p.special_rate, p.status,
+  const plots = await db.query(`SELECT p.id, p.site_number, pln.plot_label, p.area_sqft, p.length_ft, p.width_ft, p.facing, p.road_width_ft, p.plot_type, p.standard_rate, p.special_rate, p.status, ${saleStatusSql('p')} AS sale_status,
       (SELECT TOP 1 c.name FROM booking_plots bp JOIN bookings b ON b.id=bp.booking_id JOIN customers c ON c.id=b.customer_id WHERE bp.plot_id=p.id AND bp.is_active=1) AS customer_name,
       (SELECT TOP 1 h.hold_expiry FROM plot_holds h WHERE h.plot_id=p.id AND h.status='ACTIVE') AS hold_expiry
-    FROM plots p WHERE p.layout_id=@l ORDER BY TRY_CAST(p.site_number AS INT), p.site_number`, { l: l.id });
+    FROM plots p ${plotLabel('p')} WHERE p.layout_id=@l ORDER BY COALESCE(p.layout_part,1), TRY_CAST(p.site_number AS INT), p.site_number`, { l: l.id });
   if (!v) return res.json({ layout: l, version: null, regions: [], plots, unmapped: plots.map(p => p.id) });
   const regions = await db.query('SELECT plot_id, polygon_json FROM plot_boundaries WHERE layout_version_id=@v', { v: v.id });
   const imageFile = v.render_file_id || v.file_id;
@@ -453,11 +477,11 @@ r.post('/layouts/:id/publish', requirePerm('layouts.approve', 'layouts.admin'), 
   const l = await getLayout(req, req.params.id);
   const v = await db.one('SELECT * FROM layout_versions WHERE id=@v AND layout_id=@l', { v: b.version_id, l: l.id });
   if (!v) throw badRequest('Layout version not found');
-  const plots = await db.query('SELECT id, site_number FROM plots WHERE layout_id=@l', { l: l.id });
+  const plots = await db.query(`SELECT p.id, pln.plot_label FROM plots p ${plotLabel('p')} WHERE p.layout_id=@l`, { l: l.id });
   if (!plots.length) throw unprocessable('Create plot records before publishing the layout');
   const regions = await db.query('SELECT plot_id, polygon_json FROM plot_boundaries WHERE layout_version_id=@v', { v: v.id });
   const mapped = new Set(regions.map(x => x.plot_id.toLowerCase()));
-  const unmapped = plots.filter(p => !mapped.has(p.id.toLowerCase())).map(p => p.site_number);
+  const unmapped = plots.filter(p => !mapped.has(p.id.toLowerCase())).map(p => p.plot_label);
   const invalid = regions.filter(x => polygonProblem(JSON.parse(x.polygon_json))).map(x => x.plot_id);
   if (invalid.length) throw unprocessable('Some mapped regions have invalid geometry', invalid);
   if (unmapped.length && !b.allow_unmapped) throw unprocessable(`${unmapped.length} plot(s) are not mapped: ${unmapped.slice(0, 20).join(', ')}${unmapped.length > 20 ? '...' : ''}`, { unmapped });

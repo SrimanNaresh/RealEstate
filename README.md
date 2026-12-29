@@ -25,6 +25,9 @@ deploy/           deploy.py + deploy.config.json (gitignored; see deploy.config.
 
 ## Local development
 
+**Everyday use:** double-click `start-app.cmd`. It runs the API and the website, opens the browser and restarts
+either one if it stops. Closing its (minimised) window stops the app. First-time setup, or running them by hand:
+
 ```powershell
 cd backend; npm install; copy .env.example .env   # then fill DB_* , JWT_SECRET, FILE_SECRET, SUPERADMIN_*
 npm run migrate        # creates DB objects, permissions, plans and the platform super admin

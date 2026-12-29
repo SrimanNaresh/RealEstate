@@ -33,7 +33,7 @@ export const label = s => (s ? String(s).replace(/_/g, ' ').toLowerCase().replac
 export const dateOnly = v => (v ? String(v).slice(0, 10) : '');
 
 export const STATUS_TONE = {
-  AVAILABLE: 'green', UNDER_FOLLOWUP: 'amber', HOLD: 'orange', BOOKED: 'blue', REGISTERED: 'purple', BLOCKED: 'grey', NOT_FOR_SALE: 'dark', CANCELLED: 'red',
+  AVAILABLE: 'green', UNDER_FOLLOWUP: 'amber', HOLD: 'orange', BOOKED: 'blue', SOLD: 'red', REGISTERED: 'purple', BLOCKED: 'grey', NOT_FOR_SALE: 'dark', CANCELLED: 'red',
   ACTIVE: 'green', TRIAL: 'blue', EXPIRED: 'red', SUSPENDED: 'red', INACTIVE: 'grey', PLANNING: 'grey', ON_HOLD: 'amber', COMPLETED: 'green', CLOSED: 'dark',
   NEW: 'blue', CONTACTED: 'amber', INTERESTED: 'green', SITE_VISIT: 'purple', NEGOTIATION: 'orange', CONVERTED: 'green', LOST: 'red',
   PENDING: 'amber', SCHEDULED: 'blue', DRAFT: 'grey', PUBLISHED: 'green', SUPERSEDED: 'grey', ARCHIVED: 'dark',
@@ -41,8 +41,13 @@ export const STATUS_TONE = {
   REQUESTED: 'amber', APPROVED: 'blue', PAID: 'green', REJECTED: 'red', PENDING_APPROVAL: 'amber', PARTIALLY_PAID: 'orange', HOT: 'red', HIGH: 'orange', MEDIUM: 'blue', LOW: 'grey',
 };
 export const PLOT_COLORS = {
-  AVAILABLE: '#2ea043', UNDER_FOLLOWUP: '#d29922', HOLD: '#e8710a', BOOKED: '#1f6feb', REGISTERED: '#8250df', BLOCKED: '#6e7781', NOT_FOR_SALE: '#24292f',
+  AVAILABLE: '#2ea043', UNDER_FOLLOWUP: '#d29922', HOLD: '#e8710a', BOOKED: '#1f6feb', SOLD: '#cf222e', REGISTERED: '#8250df', BLOCKED: '#6e7781', NOT_FOR_SALE: '#24292f',
 };
+
+/** A plot's status for display: SOLD once its booking is fully paid (worked out by the server), else its own status. */
+export const saleStatus = p => p?.sale_status || p?.status;
+/** Taken by a customer: shown solid on the drawings. */
+export const TAKEN = ['BOOKED', 'SOLD', 'REGISTERED'];
 
 export const PAYMENT_MODES = ['CASH', 'UPI', 'NEFT_RTGS', 'IMPS', 'CHEQUE', 'BANK_TRANSFER', 'OTHER'];
 export const COMM_MODES = ['CALL', 'WHATSAPP', 'MEETING', 'VISIT', 'EMAIL', 'SMS', 'OTHER'];
@@ -55,7 +60,7 @@ export const ENQUIRY_STATUS = ['NEW', 'CONTACTED', 'INTERESTED', 'SITE_VISIT', '
 export const BOOKING_STATUS = ['BOOKED', 'AGREEMENT_COMPLETED', 'PARTIALLY_REGISTERED', 'REGISTERED', 'CANCELLATION_PENDING', 'CANCELLED'];
 
 /* ---- Land area: projects, layouts and plots use different units; compare in sq.ft ---- */
-export const SQFT_PER_UNIT = { SQFT: 1, SQM: 10.7639104, ACRE: 43560, CENT: 435.6, HECTARE: 107639.104, GROUND: 2400 };
+export const SQFT_PER_UNIT = { SQFT: 1, SQM: 10.7639104, ACRE: 43560, CENT: 435.6, HECTARE: 107639.104, ARE: 1076.39104, GROUND: 2400 };
 export const toSqft = (v, unit) => (v === null || v === undefined || v === '' ? null : Number(v) * (SQFT_PER_UNIT[String(unit || 'SQFT').toUpperCase()] ?? 1));
 export const sqft = v => (v === null || v === undefined ? '-' : `${number(Math.round(v))} sq.ft`);
 export const acres = v => `${(Number(v) / 43560).toLocaleString('en-IN', { maximumFractionDigits: 2 })} acres`;

@@ -5,9 +5,10 @@ import { ErrorBox, Empty, Spinner, useAsync, useToast } from './ui.jsx';
 /**
  * Server-paginated table. `path` returns {data,page,page_size,total} (or a bare array).
  * filters: [{name, type:'select'|'text'|'date', label, options:[{value,label}]}]
+ * evenColumns: spread the columns over the full width with equal gaps, numbers centred under their header.
  */
 export default function DataTable({ path, columns, filters = [], params = {}, onRow, rowKey = 'id', exportName, search = true, pageSize = 25,
-  toolbar, reloadKey, emptyText = 'No records found', initialFilters = {} }) {
+  toolbar, reloadKey, emptyText = 'No records found', initialFilters = {}, evenColumns = false }) {
   const [page, setPage] = useState(1);
   const [q, setQ] = useState('');
   const [debounced, setDebounced] = useState('');
@@ -50,7 +51,8 @@ export default function DataTable({ path, columns, filters = [], params = {}, on
       )}
       <ErrorBox error={error} onRetry={reload} />
       <div className="table-wrap">
-        <table className="table">
+        <table className={`table ${evenColumns ? 'even' : ''}`}
+          style={evenColumns ? { '--cols': columns.length, '--cols-sm': columns.filter(c => !c.hideSm).length } : undefined}>
           <thead><tr>{columns.map(c => (
             <th key={c.key || c.header} className={`${c.num ? 'right' : ''} ${c.sort ? 'sortable' : ''} ${c.hideSm ? 'hide-sm' : ''}`}
               onClick={c.sort ? () => setSort(s => ({ key: c.sort, dir: s.key === c.sort && s.dir === 'asc' ? 'desc' : 'asc' })) : undefined}>

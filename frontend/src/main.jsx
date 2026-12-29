@@ -29,6 +29,8 @@ const EnquiryDetail = lazy(() => import('./pages/Enquiries.jsx').then(m => ({ de
 const Followups = lazy(() => import('./pages/Followups.jsx'));
 const SiteVisits = lazy(() => import('./pages/SiteVisits.jsx'));
 const Bookings = lazy(() => import('./pages/Bookings.jsx'));
+const PlotSales = lazy(() => import('./pages/PlotSales.jsx'));
+const SellPlot = lazy(() => import('./pages/SellPlot.jsx'));
 const BookingNew = lazy(() => import('./pages/BookingNew.jsx'));
 const BookingDetail = lazy(() => import('./pages/BookingDetail.jsx'));
 const Registrations = lazy(() => import('./pages/Finance.jsx').then(m => ({ default: m.Registrations })));
@@ -86,6 +88,8 @@ function Gate() {
           <Route path="enquiries/:id" element={<EnquiryDetail />} />
           <Route path="followups" element={<Followups />} />
           <Route path="site-visits" element={<SiteVisits />} />
+          <Route path="plot-sales" element={<PlotSales />} />
+          <Route path="sell" element={<SellPlot />} />
           <Route path="bookings" element={<Bookings />} />
           <Route path="bookings/new" element={<BookingNew />} />
           <Route path="bookings/:id" element={<BookingDetail />} />

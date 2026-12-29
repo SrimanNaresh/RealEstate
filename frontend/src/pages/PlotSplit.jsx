@@ -8,7 +8,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../lib/api.js';
 import { useAuth } from '../lib/auth.jsx';
 import { EntitySelect } from '../components/Form.jsx';
-import Land3D, { landGeometry, projectLayouts, readSplits } from '../components/Land3D.jsx';
+import Land3D, { landGeometry, landShapeOf, projectLayouts, readSplits } from '../components/Land3D.jsx';
 import { ConfirmModal, ErrorBox, Field, Kpi, Loading, PageHead, Spinner, useAsync, useToast } from '../components/ui.jsx';
 import { label, number, money0 } from '../lib/format.js';
 import SizeOptions from '../components/SizeOptions.jsx';
@@ -75,14 +75,13 @@ export function Planner({ layout: l, project: p, info, canSave, onSaved, onOpen 
   const fr = useMemo(() => featureRects(feats.items, geo.sideFt), [JSON.stringify(feats.items), geo.sideFt]); // eslint-disable-line react-hooks/exhaustive-deps
   const cfgOf = n => partConfig(cfgs[n], l.area_unit);
 
-  // split every part, number the plots across them in order
+  // split every part; the plots are numbered from 1 in each
   const argsOf = st => ({ rect: st.rect, roads: st.roads, facingSide: st.facing, sideFt: geo.sideFt, rwFt, roadFt: Number(roadFt) || DEFAULT_ROAD_FT, drainFt: Number(drainFt) || 0, feats: fr });
   const results = useMemo(() => {
-    let next = 1;
     return mine.map(st => {
       const cfg = cfgOf(st.partNo);
       const res = splitPart({ ...argsOf(st), cfg });
-      res.plots.forEach(q => { q.number = String(next++); });
+      res.plots.forEach((q, i) => { q.number = String(i + 1); });
       return { st, cfg, ...res };
     });
   }, [JSON.stringify(mine.map(s => [s.n, s.rect, s.roads, s.facing])), JSON.stringify(cfgs), roadFt, drainFt, fr, rwFt]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -104,6 +103,7 @@ export function Planner({ layout: l, project: p, info, canSave, onSaved, onOpen 
 
   // the plan drawn on the site plan
   const planOverride = {
+    gapFt: Number(roadFt) || DEFAULT_ROAD_FT,
     plan: {
       roads: results.flatMap(r => r.roads), drains: results.flatMap(r => r.drains),
       open: results.flatMap(r => (r.stats.left > 50 ? r.open.map(o => ({ ...o, label: `FREE SPACE · ${fmtU(r.stats.left, r.cfg.unit).toUpperCase()}` })) : [])),
@@ -161,7 +161,7 @@ export function Planner({ layout: l, project: p, info, canSave, onSaved, onOpen 
   const c = cur.cfg, n = cur.st.partNo, s = cur.stats;
   return (
     <>
-      {locked.length > 0 && <div className="alert warn">Plots {locked.slice(0, 10).map(x => x.site_number).join(', ')}{locked.length > 10 ? '…' : ''} of this layout are held, booked or linked to enquiries, visits or documents, so its plots can no longer be split again. The plan below is for viewing only.</div>}
+      {locked.length > 0 && <div className="alert warn">Plots {locked.slice(0, 10).map(x => x.plot_label).join(', ')}{locked.length > 10 ? '…' : ''} of this layout are held, booked or linked to enquiries, visits or documents, so its plots can no longer be split again. The plan below is for viewing only.</div>}
       <div className="card card-pad mb">
         <div className="form-grid cols-4">
           <Field label="Split layout" hint={`${mine.length} layout${mine.length === 1 ? '' : 's'} on the site plan`}>
@@ -233,7 +233,7 @@ export function Planner({ layout: l, project: p, info, canSave, onSaved, onOpen 
         onUse={(o, fill) => setCfg(n, { mode: 'dims', widFt: o.w, lenFt: o.d, fill2: fill && o.fill ? { w: o.fill.w, d: o.fill.d } : null })} />
 
       <Land3D area={Number(p.total_area)} unit={p.area_unit || 'ACRE'} layouts={layouts} height={420} storageKey={p.id} title={`Plots of ${l.name}`} roadSides={p.road_sides} entrance={p.entrance_side}
-        features={p.site_features} splitLocked planOverride={planOverride} pickedN={cur.st.n} hideList />
+        features={p.site_features} splitLocked planOverride={planOverride} pickedN={cur.st.n} hideList landShape={landShapeOf(p)} />
 
       <div className="kpis mt mb">
         <Kpi label={`Layout ${cur.st.n} plots`} value={s.count} sub={s.count ? `${s.extra ? `${s.main} × ` : ''}${sizeText(s.front, s.depth)} · ${fmtU(s.plotSqft, c.unit)}${s.extra ? ` + ${s.extra} × ${sizeText(c.fill2.w, c.fill2.d)} in the free space` : ''}` : 'none fit'} />

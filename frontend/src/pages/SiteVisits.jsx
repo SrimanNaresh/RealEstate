@@ -15,7 +15,7 @@ function PlotMulti({ layoutPath, params, value = [], onChange }) {
       {rows.filter(p => ['AVAILABLE', 'UNDER_FOLLOWUP', 'HOLD'].includes(p.status) || value.includes(p.id)).map(p => (
         <label key={p.id} className="chip check" style={{ cursor: 'pointer' }}>
           <input type="checkbox" checked={value.includes(p.id)} onChange={e => onChange(e.target.checked ? [...value, p.id] : value.filter(x => x !== p.id))} />
-          {p.layout_name ? `${p.layout_name} · ` : ''}{p.site_number} ({number(p.area_sqft)})
+          {p.layout_name ? `${p.layout_name} · ` : ''}{p.plot_label} ({number(p.area_sqft)})
         </label>))}
       {!rows.length && <span className="small muted">No plots.</span>}
     </div>

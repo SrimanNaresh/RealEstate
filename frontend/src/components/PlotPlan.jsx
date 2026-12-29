@@ -4,11 +4,11 @@
 import { Component, Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api.js';
 import { useAuth } from '../lib/auth.jsx';
-import { PLOT_COLORS, label, number, toSqft } from '../lib/format.js';
-import { FACING_SHORT, freeNumbers, inNumberOrder, planPlots, plotDims, readOrient, readView, saveView, siteOrder } from '../lib/plotPlan.js';
+import { PLOT_COLORS, TAKEN, label, number, saleStatus, toSqft } from '../lib/format.js';
+import { FACING_SHORT, freeNumbers, inNumberOrder, planPlots, plotDims, readOrient, readView, saveView, siteOrder, takenNumbers } from '../lib/plotPlan.js';
 import SitePlan from './SitePlan.jsx';
 import { useAsync } from './ui.jsx';
-import Land3D, { TiltView, landGeometry, projectLayouts, readSplits } from './Land3D.jsx';
+import Land3D, { TiltView, landGeometry, landShapeOf, projectLayouts, readSplits } from './Land3D.jsx';
 import { STANDARD_SIZES, fillGaps, gridSpaces, layPlots, mixedPlans, openRects, savedPositions, savedWalk, shareSpace, splitSpaces, stretchWalkRows } from '../lib/plotSplit.js';
 import { DEFAULT_ROAD_FT, SQFT_PER_CENT, WALK_COLOR, readFeatures, roadStrip } from '../lib/siteFeatures.js';
 import { SIDE_NAME } from '../lib/layoutAccess.js';
@@ -169,10 +169,10 @@ function commonDims(plots) {
 
 /**
  * The free plots of one layout (part) on the plan: room for plots of the size entered (30 × 40 ft until one is entered),
- * after the plots already saved there, numbered on from the layout's highest plot number.
+ * after the plots already saved there, numbered on from the highest plot number there (each part has its own numbers, from 1).
  * Returns { plan, slots: [{ number, facing, placed }] } — plan.placed holds the saved plots ('existing') and the free ones.
  */
-export function freePlots({ l, pj, allPlots, values, plotId = null, orient = 'ew', roadFt = 30, canResize = false, taken = [] }) {
+export function freePlots({ l, pj, allPlots, values, plotId = null, orient = 'ew', roadFt = 30, canResize = false }) {
   const { parts } = layoutParts(l, pj);
   const nParts = parts.length;
   const fullSqft = toSqft(l.total_area, l.area_unit) || l.area?.saleable_sqft || 0;
@@ -192,13 +192,13 @@ export function freePlots({ l, pj, allPlots, values, plotId = null, orient = 'ew
   };
   // saved plots in number order, with a free plot in place of each missing number (1, 2 before a saved 3)
   const items = inNumberOrder(existing.map(itemOf).filter(it => it.w > 0),
-    size, [...others.map(p => p.site_number), ...taken]);
+    size, takenNumbers(others, part, nParts));
   // an internal walkway of the width entered; left blank: the one saved with the layout's plots, if any
   const kept = savedWalk(l.plot_plan, part, partW, partD), typed = values.walkway_ft ?? null;
   const walkFt = values.is_irregular ? 0 : typed === null ? kept?.ft || 0 : Number(typed) >= MIN_WALK_FT ? Number(typed) : 0;
   const walkMode = typed === null && kept ? kept.mode : values.walkway_mode || 'all', pinMode = kept?.mode; // where it runs: WALK_MODES in pages/Plots.jsx
   const plan = layPlots({ pos: items.some(it => it.resized) ? null : pos, walks: kept?.rects, apartFt: pinMode === 'all' ? kept.ft : 0, walkFt, walkMode, sideFt: partW, depthFt: partD, roadFt, orient, items, fill: size, maxFill: 1000, noRoads: true, edge: Object.fromEntries((cur.roads || []).map(k => [k, true])) });
-  const nextNo = freeNumbers([...others.map(p => p.site_number), ...taken, ...plan.placed.map(q => q.number), ...plan.unplaced.map(q => q.number)]); // then on from the highest
+  const nextNo = freeNumbers([...takenNumbers(others, part, nParts), ...plan.placed.map(q => q.number), ...plan.unplaced.map(q => q.number)]); // then on from the highest
   const slots = [];
   plan.placed.forEach(q => { if (q.kind !== 'existing') { q.number = q.number || nextNo(); slots.push({ number: q.number, facing: q.facing, placed: q }); } });
   slots.sort((a, b) => Number(a.number) - Number(b.number));
@@ -240,13 +240,13 @@ export function autoSizes(W, D, n, walkFt = 0) {
 }
 
 /** The auto size that gives a layout (part) its n plots on the plan, or the one giving the most if none does. */
-function autoPick({ l, pj, allPlots, values, roadFt, taken, n }) {
-  const base = freePlots({ l, pj, allPlots, values, roadFt, taken });
+function autoPick({ l, pj, allPlots, values, roadFt, n }) {
+  const base = freePlots({ l, pj, allPlots, values, roadFt });
   const need = n - base.existing.length;
   if (need <= 0) return null;
   let best = null;
   for (const c of autoSizes(base.partW, base.partD, n, Number(values.walkway_ft) || 0).slice(0, 24)) {
-    const got = freePlots({ l, pj, allPlots, values: { ...values, width_ft: c.w, length_ft: c.d }, orient: c.orient, roadFt, taken }).slots.length;
+    const got = freePlots({ l, pj, allPlots, values: { ...values, width_ft: c.w, length_ft: c.d }, orient: c.orient, roadFt }).slots.length;
     if (got >= need) return c;
     if (!best || got > best.got) best = { ...c, got };
   }
@@ -264,31 +264,38 @@ function keep(key, make) {
 /**
  * Add plot: one layout (part) filled with plots of the size chosen. openFill: what to do with the open space left ({ w, d } plots of that
  * size in the gaps; mix: rearrange the plots too); share: give what is still open to the plots. orients: row directions to try, the one with
- * most plots wins. taken: plot numbers the other ticked layouts use. single: one plot is marked as the one "Save plot" adds.
+ * most plots wins. single: one plot is marked as the one "Save plot" adds.
  */
-function planPart({ l, pj, allPlots, values, orients, roadFt, canResize, openFill, share, taken, single, limit = 0, auto = false, addOne = false, more = false }) {
+function planPart({ l, pj, allPlots, values, orients, roadFt, canResize, openFill, share, single, limit = 0, auto = false, addOne = false, more = false }) {
   // Auto: the plot size that splits this layout into `limit` equal plots (no size of its own when its saved plots already make up the number)
   if (auto) {
     // the walkway chosen on Auto runs between the rows of plots (none: 0, so a walkway saved before is not used)
     const walk = Number(values.walkway_ft) >= MIN_WALK_FT ? Number(values.walkway_ft) : 0;
     const blank = { ...values, width_ft: null, length_ft: null, is_irregular: false, walkway_ft: walk, walkway_mode: 'rows' };
-    const pick = keep(`auto|${l.id}|${values.layout_part}|${limit}|${roadFt}|${walk}|${taken.join()}|${allPlots.map(p => `${p.id}:${p.site_number}:${p.width_ft}x${p.length_ft}:${p.layout_part}`).join()}`,
-      () => autoPick({ l, pj, allPlots, values: blank, roadFt, taken, n: limit }));
+    const pick = keep(`auto|${l.id}|${values.layout_part}|${limit}|${roadFt}|${walk}|${allPlots.map(p => `${p.id}:${p.site_number}:${p.width_ft}x${p.length_ft}:${p.layout_part}`).join()}`,
+      () => autoPick({ l, pj, allPlots, values: blank, roadFt, n: limit }));
     values = pick ? { ...blank, width_ft: pick.w, length_ft: pick.d } : blank;
     if (pick) orients = [pick.orient];
   }
-  const fp = orients.map(orient => freePlots({ l, pj, allPlots, values, orient, roadFt, canResize, taken })).reduce((a, b) => (b.plan.placed.length > a.plan.placed.length ? b : a));
+  const lay = v => orients.map(orient => freePlots({ l, pj, allPlots, values: v, orient, roadFt, canResize })).reduce((a, b) => (b.plan.placed.length > a.plan.placed.length ? b : a));
+  let fp = lay(values), total = false; // total: `limit` counts the saved plots too
+  // Manual, and the saved plots leave no room for even one more: those still available take the size entered, so `limit` plots of it are drawn in all
+  const want = more && canResize && values.resize_saved !== false && limit > fp.existing.length ? dims(values) : null;
+  if (want && fp.existing.some(p => { const d = dims(p); return canChange(p) && (Math.abs(d.w - want.w) > 0.005 || Math.abs(d.d - want.d) > 0.005); }) && !lay({ ...values, resize_saved: false }).slots.length) {
+    const fit = lay({ ...values, resize_saved: true });
+    if (fit.slots.length) { fp = fit; total = true; }
+  }
   // No. of plots: no more new plots than that, counting the ones saved here (Manual: only the plot being added); the land past them stays open
   if (limit > 0 || addOne) {
     // more (Manual): `limit` new plots beside the saved ones; else `limit` plots in all, saved ones included
-    const lim = addOne ? 1 : more ? limit : Math.max(0, limit - fp.existing.length), keepQ = new Set(fp.slots.slice(0, lim).map(s => s.placed));
+    const lim = addOne ? 1 : more && !total ? limit : Math.max(0, limit - fp.existing.length), keepQ = new Set(fp.slots.slice(0, lim).map(s => s.placed));
     fp.plan.placed = fp.plan.placed.filter(q => q.kind === 'existing' || keepQ.has(q));
     fp.slots = fp.slots.slice(0, lim);
     fp.plan.filled = Math.min(fp.plan.filled || 0, lim);
   }
   const { plan, part, cur, partW, partD, existing, layoutSqft, resizing, walkFt, walkMode, walkKept, walkNew } = fp, mine = dims(values);
   if (auto && mine) plan.placed.forEach(q => { if (q.kind !== 'existing') q.sz = { w: mine.w, d: mine.d }; }); // each ticked layout has its own size
-  const out = { plan, part, cur, partW, partD, existing, layoutSqft, resizing, walkFt, walkMode, walkKept, walkNew: !!mine && walkNew, size: mine, walkSqft: areaOf(plan.walks || []) };
+  const out = { total, plan, part, cur, partW, partD, existing, layoutSqft, resizing, walkFt, walkMode, walkKept, walkNew: !!mine && walkNew, size: mine, walkSqft: areaOf(plan.walks || []) };
   if (!mine) { plan.placed = plan.placed.filter(q => q.kind === 'existing'); plan.filled = 0; if (!plan.pinned) plan.walks = []; return out; }
   const pick = single && (fp.slots.find(sl => sl.number === String(values.site_number || '')) || fp.slots[0]);
   if (pick) { pick.placed.kind = 'this'; plan.filled = Math.max(0, plan.filled - 1); }
@@ -314,12 +321,12 @@ function planPart({ l, pj, allPlots, values, orients, roadFt, canResize, openFil
   const spaces = between && !used?.plots.length && !share ? gridSpaces(partW, partD, main, walks, walkFt, edge) : null; // open pieces with the part a plot can take
   const extra = (mix ? mix.extra : used ? used.plots : openFill && !openFill.fit ? fillWith({ w: Number(openFill.w), d: Number(openFill.d) }) : []).map(q => ({ ...q, extra: true }));
   if (mix) {
-    const no = freeNumbers([...allPlots.map(p => p.site_number), ...taken]);
+    const no = freeNumbers(takenNumbers(allPlots, part, fp.nParts));
     const all = [...mix.main, ...extra].map(q => ({ ...q, number: no() }));
     if (single) (all.find(q => q.number === String(values.site_number || '')) || all[0]).kind = 'this';
     Object.assign(plan, { placed: all, unplaced: [], free: null, filled: mix.main.length - (single ? 1 : 0) });
   } else if (extra.length) {
-    const no = freeNumbers([...allPlots.map(p => p.site_number), ...taken, ...main.map(q => q.number), ...plan.unplaced.map(q => q.number)]);
+    const no = freeNumbers([...takenNumbers(allPlots, part, fp.nParts), ...main.map(q => q.number), ...plan.unplaced.map(q => q.number)]);
     plan.placed = [...main, ...extra.map(q => ({ ...q, number: no() }))];
   }
   const sizes = new Map();
@@ -413,6 +420,9 @@ export default function PlotPlan({ values: entered, setValues, plotId, refreshKe
     const project = await api.get(`/projects/${layout.project_id}`).catch(() => null);
     return { layout, project, plots: Array.isArray(plots) ? plots : plots?.data || [] };
   }, [layoutId, refreshKey]);
+  // the layouts ticked when plots were last saved from this form: those plots stay on the plan while they are still ticked
+  const ticked = `${layoutId}|${[entered.layout_parts ?? entered.layout_part ?? ''].flat().join()}`, justSaved = useRef({ key: refreshKey, ticked: null });
+  if (justSaved.current.key !== refreshKey) justSaved.current = { key: refreshKey, ticked };
   const [orient, setOrient] = useOrient(layoutId);
   const [openFill, setOpenFill] = useState(null); // plots to split the open space into: { w, d, other: typed in }
   const [share, setShare] = useState(false); // give what is still open to the plots, making them bigger
@@ -457,16 +467,14 @@ export default function PlotPlan({ values: entered, setValues, plotId, refreshKe
   let mine = focusSet ? null : dims(values);
   let mineSqft = mine ? mine.w * mine.d : 0;
 
-  // Add plot: every layout ticked on the form gets the same plot size; numbers run on from one to the next
+  // Add plot: every layout ticked on the form gets the same plot size; plot numbers start at 1 in each
   const adding = !plotId && !focusSet, picked = adding ? pickedParts(values, nParts) : [part], multi = picked.length > 1;
   const planned = []; // one per layout ticked, the first is `cur`
   if (adding) {
-    const taken = [];
     picked.forEach((no, i) => {
       const r = planPart({ l, pj, allPlots, values: { ...values, layout_part: no }, orients: i ? [orient, orient === 'ew' ? 'ns' : 'ew'] : [orient], roadFt,
-        canResize: !!onSaveAll && can('plots.edit'), openFill: fixedCount ? null : openFill, share: fixedCount ? false : share, taken, single: !multi, limit: nWanted, auto: autoOn, addOne: manualOn && !nWanted, more: manualOn });
+        canResize: !!onSaveAll && can('plots.edit'), openFill: fixedCount ? null : openFill, share: fixedCount ? false : share, single: !multi, limit: nWanted, auto: autoOn, addOne: manualOn && !nWanted, more: manualOn });
       planned.push(r);
-      r.plan.placed.forEach(q => { if (q.kind !== 'existing') taken.push(q.number); });
     });
     if (autoOn) { mine = planned[0].size; mineSqft = mine ? mine.w * mine.d : 0; } // the first layout's; each layout has its own
   }
@@ -478,39 +486,41 @@ export default function PlotPlan({ values: entered, setValues, plotId, refreshKe
     // in number order: the plot being edited sits at its own number, missing numbers before it get free plots
     const own = existing.map(p => ({ ...dims(p) || { w: 0, d: 0 }, kind: 'existing', plot: p, no: p.site_number })).filter(it => it.w > 0);
     if (mine) own.push({ ...mine, kind: 'this', no: values.site_number });
-    const items = inNumberOrder(own, mine || commonDims(existing), allPlots.map(p => p.site_number));
+    const items = inNumberOrder(own, mine || commonDims(existing), takenNumbers(allPlots, part, nParts));
     plan = layPlots({ pos: savedPositions(l.plot_plan, part, partW, partD), walks: savedWalk(l.plot_plan, part, partW, partD)?.rects, sideFt: partW, depthFt: partD, roadFt, orient, items, fill: mine, maxFill: 400, edge: Object.fromEntries((cur.roads || []).map(k => [k, true])) });
   }
+  // no plot size entered yet: the layouts are drawn empty, without their saved plots (the figures tell how many there are)
+  const waiting = adding && !autoOn && !mine && justSaved.current.ticked !== ticked;
   const thisPlaced = plan.placed.find(p => p.kind === 'this');
   const unplacedExisting = (adding ? planned.flatMap(r => r.plan.unplaced) : plan.unplaced).filter(u => u.kind === 'existing').length;
 
   const fracIn = (o = { x0: 0, z0: 0 }) => r => ({ x0: o.x0 + r.x / sideFt, x1: o.x0 + (r.x + r.w) / sideFt, z0: o.z0 + r.z / sideFt, z1: o.z0 + (r.z + r.d) / sideFt });
   const frac = fracIn(site ? cur.inner : undefined);
   // future plots take the unused numbers first (gaps), then continue after the highest site number
-  const nextNo = freeNumbers([...allPlots.map(p => p.site_number), values.site_number, ...planned.flatMap(r => r.plan.placed.map(q => q.number)), ...plan.placed.map(q => q.number), ...plan.unplaced.map(q => q.number)]);
+  const nextNo = freeNumbers([...takenNumbers(allPlots, part, nParts), values.site_number, ...plan.placed.map(q => q.number), ...plan.unplaced.map(q => q.number)]);
   const thisNo = thisPlaced?.number || values.site_number || nextNo(); // the free plot picked, else given on save
   const short = f => FACING_SHORT[f] || (f ? f[0] : '');
   const sizeOf = d => (d ? `${number(Math.round(d.w * 10) / 10)} × ${number(Math.round(d.d * 10) / 10)} ft` : '');
-  const toScene = (placed, frac) => placed.map(p => {
+  const toScene = (placed, frac) => (focusSet ? placed.filter(p => p.kind === 'existing') : placed).map(p => { // a plot being viewed: saved plots only
       if (p.kind === 'existing') {
         const f = p.plot.facing || p.facing;
         if (isFocus(p.plot)) {
           const sz = dims(p.plot);
-          return { ...frac(p), color: THIS_COLOR, facing: p.facing, highlight: true, number: p.plot.site_number, facingShort: short(f), size: sizeOf(sz),
-            title: `Plot ${p.plot.site_number} · ${sizeOf(sz)} · ${label(f)} · ${label(p.plot.status)}`,
-            label: `Plot ${p.plot.site_number} · ${sz ? `${number(Math.round(sz.w))}×${number(Math.round(sz.d))} ft · ` : ''}${label(f)} · ${label(p.plot.status)}`,
+          return { ...frac(p), color: TAKEN.includes(p.plot.status) ? PLOT_COLORS[saleStatus(p.plot)] : THIS_COLOR, facing: p.facing, highlight: true, number: p.plot.site_number, facingShort: short(f), size: sizeOf(sz),
+            title: `Plot ${p.plot.site_number} · ${sizeOf(sz)} · ${label(f)} · ${label(saleStatus(p.plot))}`,
+            label: `Plot ${p.plot.site_number} · ${sz ? `${number(Math.round(sz.w))}×${number(Math.round(sz.d))} ft · ` : ''}${label(f)} · ${label(saleStatus(p.plot))}`,
             dims: { x: `${number(Math.round(p.w))} ft`, z: `${number(Math.round(p.d))} ft` } };
         }
-        const st = p.plot.status;
+        const st = saleStatus(p.plot);
         return { ...frac(p), facing: p.facing, number: p.plot.site_number, facingShort: short(f), size: sizeOf(p.resized || dims(p.plot)), tint: st === 'AVAILABLE' ? null : PLOT_COLORS[st],
-          tintOpacity: ['BOOKED', 'REGISTERED'].includes(st) ? 0.85 : 0.5, title: `Plot ${p.plot.site_number} · ${sizeOf(p.resized || dims(p.plot))}${p.resized && sizeOf(p.resized) !== sizeOf(dims(p.plot)) ? ` (saved as ${sizeOf(dims(p.plot))})` : ''} · ${label(f)} · ${label(st)}` };
+          tintOpacity: TAKEN.includes(st) ? 0.85 : 0.5, title: `Plot ${p.plot.site_number} · ${sizeOf(p.resized || dims(p.plot))}${p.resized && sizeOf(p.resized) !== sizeOf(dims(p.plot)) ? ` (saved as ${sizeOf(dims(p.plot))})` : ''} · ${label(f)} · ${label(st)}` };
       }
       if (p.kind === 'this') return { ...frac(p), color: THIS_COLOR, facing: p.facing, highlight: true, number: thisNo, facingShort: short(p.facing), size: sizeOf(p.bigger || p.extra ? p.sz : mine), title: `This plot · ${sizeOf(p.bigger || p.extra ? p.sz : mine)} · ${label(p.facing)}`, label: `Plot ${thisNo} · ${label(p.facing)}` };
       const gn = p.number || nextNo();
-      return { ...frac(p), facing: p.facing, ghost: true, ...(p.extra ? { tint: '#9fd18b', tintOpacity: 0.45 } : {}), number: gn, facingShort: short(p.facing), size: sizeOf(p.sz || mine), title: `${p.extra ? 'In the open space: room' : 'Room'} for plot ${gn} · ${sizeOf(p.sz || mine)} · ${label(p.facing)}` };
+      return { ...frac(p), facing: p.facing, ghost: true, must: fixedCount, ...(p.extra ? { tint: '#9fd18b', tintOpacity: 0.45 } : {}), number: gn, facingShort: short(p.facing), size: sizeOf(p.sz || mine), title: `${p.extra ? 'In the open space: room' : 'Room'} for plot ${gn} · ${sizeOf(p.sz || mine)} · ${label(p.facing)}` };
     });
   const toWalks = (list, f) => (list || []).map(q => ({ ...f(q), widthFt: Math.round(Math.min(q.w, q.d) * 10) / 10 }));
-  const scenePlan = { roads: plan.roads.map(r => ({ ...frac(r), widthFt: roadFt })), walks: toWalks(plan.walks, frac), plots: toScene(plan.placed, frac) };
+  const scenePlan = waiting ? { roads: [], walks: [], plots: [] } : { roads: plan.roads.map(r => ({ ...frac(r), widthFt: roadFt })), walks: toWalks(plan.walks, frac), plots: toScene(plan.placed, frac) };
   // every plot drawn here that is not saved yet, with its number and place: for "Save all"
   const toSave = [], toResize = []; // toResize: saved plots drawn at another size than they have
   const noOf = q => String(q.kind === 'existing' ? q.plot.site_number : q.number);
@@ -555,6 +565,15 @@ export default function PlotPlan({ values: entered, setValues, plotId, refreshKe
   const openText = sq => (values.area_unit === 'CENT' ? `${number(Math.round((sq / SQFT_PER_CENT) * 100) / 100)} cents · ${number(Math.round(sq))} sq.ft` : `${number(Math.round(sq))} sq.ft · ${number(Math.round((sq / SQFT_PER_CENT) * 100) / 100)} cents`);
   // free area of a ticked layout: after the plots drawn, or after the saved ones while no size is entered
   const freeOf = r => Math.max(0, mine ? r.left : r.partW * r.partD - areaOf(r.plan.walks || []) - r.existing.reduce((n, p) => n + (Number(p.area_sqft) || sqftOf(p)), 0));
+  // the new plots of a ticked layout as a count and their numbers: "5 new plots, numbered 01 to 05" (each layout has its own numbers)
+  const newNumbers = r => {
+    const nos = r.plan.placed.filter(q => q.kind !== 'existing').map(q => Number(noOf(q))).filter(Number.isFinite).sort((a, b) => a - b);
+    if (!nos.length) return null;
+    const pad = n => String(n).padStart(2, '0'), runs = [];
+    nos.forEach(n => { const last = runs.at(-1); if (last && n === last[1] + 1) last[1] = n; else runs.push([n, n]); });
+    const list = runs.slice(0, 4).map(([a, b]) => (a === b ? pad(a) : `${pad(a)} to ${pad(b)}`)).join(', ') + (runs.length > 4 ? ', …' : '');
+    return `${number(nos.length)} new plot${nos.length === 1 ? '' : 's'}, numbered ${list}`;
+  };
   const ft1 = v => number(Math.round(v * 10) / 10);
   // length × breadth of the open pieces of a ticked layout, equal ones together: [{ text, n, after }]; strips under 5 ft are added up
   const openPieces = r => {
@@ -579,8 +598,11 @@ export default function PlotPlan({ values: entered, setValues, plotId, refreshKe
   };
   // the layout's other parts on the site plan: their saved plots
   const inners = new Map();
+  // saved plots the square plan has no room for: tried on the land's real shape too
+  const hidden = [], addHidden = (n, list) => (list || []).filter(u => u.kind === 'existing').forEach(u => { const q = toScene([{ ...u, x: 0, z: 0 }], frac)[0]; hidden.push({ ...q, n, w: u.w, d: u.d }); });
+  if (!waiting) (adding ? planned : [{ cur, plan }]).forEach(r => addHidden(r.cur.n, r.plan.unplaced));
   const shownNs = multi ? planned.map(r => r.cur.n) : [cur.n]; // only these parts of the layout are marked "this one"; its other parts look like any layout
-  if (site) {
+  if (site && !waiting) {
     if (scenePlan.plots.length || scenePlan.roads.length) inners.set(cur.n, cur.inner);
     parts.filter(pt => pt.no !== part).forEach(pt => {
       const r = planned.find(x => x.part === pt.no);
@@ -594,9 +616,10 @@ export default function PlotPlan({ values: entered, setValues, plotId, refreshKe
       }
       const saved = allPlots.filter(p => partOf(p) === pt.no && (!plotId || String(p.id).toLowerCase() !== String(plotId).toLowerCase()));
       const its = inNumberOrder(saved.map(p => ({ ...dims(p) || { w: 0, d: 0 }, kind: 'existing', plot: p, no: p.site_number })).filter(it => it.w > 0),
-        commonDims(saved), [...allPlots.map(p => p.site_number), values.site_number, ...scenePlan.plots.map(q => q.number)]);
+        commonDims(saved), takenNumbers(allPlots, pt.no, nParts));
       if (!its.length) return;
       const pp = layPlots({ pos: savedPositions(l.plot_plan, pt.no, pt.iw, pt.id), walks: savedWalk(l.plot_plan, pt.no, pt.iw, pt.id)?.rects, sideFt: pt.iw, depthFt: pt.id, roadFt, orient, items: its, edge: Object.fromEntries(pt.roads.map(k => [k, true])) });
+      addHidden(pt.n, pp.unplaced);
       const f = fracIn(pt.inner);
       scenePlan.roads.push(...pp.roads.map(r => ({ ...f(r), widthFt: roadFt })));
       scenePlan.plots.push(...toScene(pp.placed, f));
@@ -605,8 +628,8 @@ export default function PlotPlan({ values: entered, setValues, plotId, refreshKe
       inners.set(pt.n, pt.inner);
     });
   }
-  const free = plan.free ? frac(plan.free) : null;
-  if (mine || existing.length) addOpen(cur.label, frac, plan, partW, partD);
+  const free = plan.free && !waiting ? frac(plan.free) : null;
+  if (!waiting && (mine || existing.length)) addOpen(cur.label, frac, plan, partW, partD);
   opens.sort((a, b) => (a.label === cur.label ? -1 : b.label === cur.label ? 1 : a.label.localeCompare(b.label, undefined, { numeric: true })));
   const partArea = nParts > 1 ? [{ label: cur.label, color: THIS_COLOR, plotted: true, x0: 0, x1: partW / sideFt, z0: 0, z1: partD / sideFt, inner: { x0: 0, x1: partW / sideFt, z0: 0, z1: partD / sideFt } }] : [];
   const firstFocus = plan.placed.find(p => p.kind === 'existing' && isFocus(p.plot));
@@ -633,8 +656,8 @@ export default function PlotPlan({ values: entered, setValues, plotId, refreshKe
   const drawing = <div ref={drawRef}>
       {site ? (
         <Land3D area={Number(pj.total_area)} unit={pj.area_unit || 'ACRE'} layouts={site.layouts.map((x, i) => (x.current && !shownNs.includes(i + 1) ? { ...x, current: undefined } : x))} height={420} storageKey={pj.id} title={`Final site plan of ${pj.name}`} planHeight={planH} compact={compact}
-          roadSides={pj.road_sides} entrance={pj.entrance_side} features={pj.site_features} splitLocked hideList pickedN={multi ? shownNs : cur.n}
-          planOverride={{ plan: scenePlan, inners, notes: new Map((multi ? planned : [{ cur, plan }]).map(r => [r.cur.n, r.plan.placed.length ? `${number(r.plan.placed.length)} plot${r.plan.placed.length === 1 ? '' : 's'}` : null])) }} />
+          roadSides={pj.road_sides} entrance={pj.entrance_side} features={pj.site_features} landShape={landShapeOf(pj)} splitLocked hideList pickedN={multi ? shownNs : cur.n}
+          planOverride={{ plan: scenePlan, hidden, inners, notes: new Map((multi ? planned : [{ cur, plan }]).map(r => [r.cur.n, !waiting && r.plan.placed.length ? `${number(r.plan.placed.length)} plot${r.plan.placed.length === 1 ? '' : 's'}` : null])) }} />
       ) : (
       <div className="land3d-stage" role="img" aria-label={`Plot plan of ${l.name}: ${existing.length} existing plots${mine ? `, this plot facing ${label(suggest || '')}, and room for about ${onPlan} more of the same size` : ''}. ${rowsText}.`}>
         {view === 'plan' ? <SitePlan sideFt={sideFt} areas={partArea} plan={scenePlan} free={scenePlan.open ? null : free} freeLabel="Open space" height={planH || 580} resetKey={resetKey} />
@@ -677,7 +700,7 @@ export default function PlotPlan({ values: entered, setValues, plotId, refreshKe
         <div className="plan-facing">
           <span className="small muted">Plots of</span>
           <strong>{multi ? pickedText : cur.label}</strong>
-          <span className="small muted">{multi ? `The same plot size is used in each; plot numbers run on from one to the next. ` : ''}{l.name} is split into {nParts} layouts on the site plan{multi ? '' : cur.w ? `; ${cur.label} is about ${number(Math.round(cur.w))} × ${number(Math.round(cur.d))} ft` : ''}{!multi && cur.roads?.length ? `, road on ${cur.roads.map(k => SIDE_NAME[k]).join(', ')}` : ''}.</span>
+          <span className="small muted">{multi ? `The same plot size is used in each; plot numbers start at 1 in each. ` : ''}{l.name} is split into {nParts} layouts on the site plan{multi ? '' : cur.w ? `; ${cur.label} is about ${number(Math.round(cur.w))} × ${number(Math.round(cur.d))} ft` : ''}{!multi && cur.roads?.length ? `, road on ${cur.roads.map(k => SIDE_NAME[k]).join(', ')}` : ''}.</span>
         </div>
       )}
 
@@ -707,16 +730,18 @@ export default function PlotPlan({ values: entered, setValues, plotId, refreshKe
           })() : <div className={mine ? 'this' : ''}><span className="muted">Plot size{multi ? ' for all' : ''}</span><strong>{mine && values.is_irregular ? 'Irregular, drawn as a square' : mine ? `Length ${number(mine.d)} × breadth ${number(mine.w)} ft` : 'Enter length and breadth above'}</strong>
             {mine && <span className="small">{number(Math.round(mineSqft * 100) / 100)} sq.ft each</span>}</div>}
           {planned.map(r => <div key={r.part}><span className="muted">{nParts > 1 ? r.cur.label : 'Layout'} · free area</span><strong>{openText(freeOf(r))}</strong>
-            <span className="small">{mine || r.existing.length ? `${number(r.plan.placed.length)} plot${r.plan.placed.length === 1 ? '' : 's'}` : 'No plots yet'}{r.existing.length ? ` (${r.existing.length} already saved)` : ''}</span>
+            {!(newNumbers(r) && !r.existing.length) && <span className="small">{waiting && r.existing.length ? `${number(r.existing.length)} plot${r.existing.length === 1 ? '' : 's'} already saved here, shown once the plot size is entered` : <>{mine || r.existing.length ? `${number(r.plan.placed.length)} plot${r.plan.placed.length === 1 ? '' : 's'}` : 'No plots yet'}{r.existing.length ? ` (${r.existing.length} already saved)` : ''}</>}</span>}
+            {newNumbers(r) && <span className="small"><strong>{newNumbers(r)}</strong></span>}
             {autoOn && r.size && <span className="small">{multi ? `${number(r.size.d)} × ${number(r.size.w)} ft · ${number(Math.round(r.size.w * r.size.d))} sq.ft each` : ''}{r.plan.placed.length < nWanted ? <span style={{ color: 'var(--red)' }}>{multi ? ' · ' : ''}only {number(r.plan.placed.length)} of {number(nWanted)} fit</span> : ''}</span>}
-            {manualOn && mine && nWanted > 0 && (n => n > 0 && n < nWanted && <span className="small" style={{ color: 'var(--red)' }}>only {number(n)} of {number(nWanted)} more fit at this size</span>)(r.plan.placed.filter(q => q.kind !== 'existing').length)}
+            {manualOn && mine && nWanted > 0 && (n => n > 0 && n < nWanted && <span className="small" style={{ color: 'var(--red)' }}>only {number(n)} of {number(nWanted)} {r.total ? '' : 'more '}fit at this size</span>)(r.plan.placed.filter(q => r.total || q.kind !== 'existing').length)}
+            {r.total && toResize.some(p => p.part === r.part) && <span className="small">saved plots change to this size to make room</span>}
             {mine && r.plan.placed.every(q => q.kind === 'existing') && <span className="small" style={{ color: r.existing.length ? undefined : 'var(--red)' }}>{r.existing.length ? 'No room for more plots of this size' : 'No plot of this size fits here'}</span>}
             <span className="small muted">of {number(Math.round(r.partW * r.partD))} sq.ft{r.cur.roads?.length ? ' after roads' : ''}</span>
             {r.walkSqft > 0 && <span className="small"><i className="walk-key" />less {number(Math.round(r.walkSqft))} sq.ft walkway = {number(Math.round(r.partW * r.partD - r.walkSqft))} for plots</span>}</div>)}
           {mine && planned.some(r => r.walkSqft > 0) && <div><span className="muted">Internal walkway{multi ? ', total' : ''}</span><strong>{number(Math.round(planned.reduce((n, r) => n + (r.walkSqft || 0), 0)))} sq.ft</strong>
             <span className="small">{[...new Set(planned.filter(r => r.walkSqft > 0).map(r => r.walkFt))].map(x => number(x)).join(' and ')} ft wide</span></div>}
           {multi && <div><span className="muted">Total free area, {planned.length} layouts</span><strong>{openText(planned.reduce((n, r) => n + freeOf(r), 0))}</strong>
-            <span className="small">{number(planned.reduce((n, r) => n + r.plan.placed.length, 0))} plots</span></div>}
+            <span className="small">{number(planned.reduce((n, r) => n + (waiting ? r.existing.length : r.plan.placed.length), 0))} plots{waiting ? ' already saved' : ''}</span></div>}
         </div>
       ) : (
       <div className="plan-figures slim">
@@ -742,7 +767,11 @@ export default function PlotPlan({ values: entered, setValues, plotId, refreshKe
         <div className="plan-facing">
           {thisPlaced
             ? <span>This plot lands in a row facing <strong>{label(suggest)}</strong> on the plan.</span>
-            : <span style={{ color: 'var(--red)' }}>This plot does not fit on the plan of what is left of the layout.</span>}
+            : adding && existing.length > 0 && !resizing
+              ? <span style={{ color: 'var(--red)' }}>No room for a {sizeOf(mine)} plot: the {existing.length === 1 ? 'plot' : `${existing.length} plots`} already saved in {nParts > 1 ? cur.label : 'this layout'} leave{existing.length === 1 ? 's' : ''} only {number(Math.round(Math.max(0, gaps.left)))} sq.ft free. {nParts > 1 ? 'Choose another layout, or make the saved plots smaller.' : 'Make the saved plots smaller first.'}</span>
+              : <span style={{ color: 'var(--red)' }}>This plot does not fit on the plan of what is left of the layout.</span>}
+          {!thisPlaced && adding && !resizing && onSaveAll && setValues && can('plots.edit') && changeable.length > 0 &&
+            <button type="button" className="btn sm" onClick={() => setValues(v => ({ ...v, resize_saved: true }))}>Make {changeable.length === 1 ? `saved plot ${changeable[0].site_number}` : `the ${changeable.length} saved plots`} {sizeOf(mine)} too</button>}
           {thisPlaced && values.facing !== suggest && setValues &&
             <button type="button" className="btn sm" onClick={() => setValues(v => ({ ...v, facing: suggest }))}>Set facing to {label(suggest)}</button>}
           {Object.keys(facingCount).length > 0 && (
@@ -829,14 +858,14 @@ export default function PlotPlan({ values: entered, setValues, plotId, refreshKe
       {!compact && drawing}
 
       <div className="land3d-legend">
-        <span><i style={{ background: THIS_COLOR }} />{focusSet ? (focused.length > 1 ? 'These plots' : 'This plot') : 'This plot'}</span>
+        {!(focusSet && focused.every(p => TAKEN.includes(p.status))) && <span><i style={{ background: THIS_COLOR }} />{focusSet ? (focused.length > 1 ? 'These plots' : 'This plot') : 'This plot'}</span>}
         <span><i style={{ background: view === 'plan' ? '#f3e1bd' : '#74ad45' }} />Available</span>
-        {['UNDER_FOLLOWUP', 'HOLD', 'BOOKED', 'REGISTERED', 'BLOCKED'].map(s => <span key={s}><i style={{ background: PLOT_COLORS[s] }} />{label(s)}</span>)}
+        {['UNDER_FOLLOWUP', 'HOLD', 'BOOKED', 'SOLD', 'REGISTERED', 'BLOCKED'].map(s => <span key={s}><i style={{ background: PLOT_COLORS[s] }} />{label(s)}</span>)}
         {!focusSet && <span><i style={{ background: view === 'plan' ? '#f7f1e2' : '#b9d79f', border: '1px dashed #b9a887' }} />Room for more plots of this size (numbered next)</span>}
         {scenePlan.walks.length > 0 && <span><i style={{ background: WALK_COLOR }} />Internal walkway</span>}
         <span><i style={{ background: '#3d4044' }} />Road ({number(roadFt)} ft)</span>
       </div>
-      {unplacedExisting > 0 && <div className="small" style={{ color: 'var(--red)' }}>{unplacedExisting} existing plot(s) do not fit on this drawn plan and are not shown.</div>}
+      {!waiting && unplacedExisting > 0 && <div className="small" style={{ color: 'var(--red)' }}>{unplacedExisting} existing plot(s) do not fit on {site && landShapeOf(pj) ? 'the planner view' : 'this drawn plan'} and are not shown{site && landShapeOf(pj) ? ' there' : ''}.</div>}
       <div className="small muted">
         {site ? `Drawn on the project's final site plan as saved on the layout page; the plots go inside ${multi ? pickedText : cur.label}, within the roads along its sides` : `Drawn on a square of the layout's area${multi ? ` (only ${cur.label} is drawn; the others get the same plots)` : ''}`}{gaps || (!focusSet && !plotId) ? (scenePlan.walks.length ? ', with an internal walkway between the plots' : ', with no roads inside') : <>, with {number(roadFt)} ft roads {focusSet ? (Number(roadSrc.road_width_ft) >= 6 ? "(the plot's road width)" : '(no road width on the plot)') : Number(values.road_width_ft) >= 6 ? '(the road width entered above)' : '(enter Road width above to change it)'}</>}.
         {(focusSet || plotId) && 'A ring road runs inside the boundary; rows of plots face a road and back-to-back rows face opposite ways. '}Each plot shows its number, size and facing (N, S, E, W).

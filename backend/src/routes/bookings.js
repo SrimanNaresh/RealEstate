@@ -11,6 +11,7 @@ import { ensureOwned, setPlotStatus, logBookingStatus, logEnquiryStatus, booking
 import { resolveRule, calcCommission, BASIS } from '../services/commission.js';
 import { scopeFilter } from '../services/scope.js';
 import { mul, round2, toPaise, fromPaise } from '../utils/money.js';
+import { plotLabel } from '../services/plotNumbers.js';
 
 const r = Router();
 r.use(requireTenant);
@@ -29,17 +30,17 @@ const bookingSchema = z.object({
 });
 
 /** Compute booking values + commission snapshot. Does not write. */
-async function computeBooking(runner, req, b, { lock = false } = {}) {
+async function computeBooking(runner, req, b, { lock = false, allowDraft = false } = {}) {
   const layout = await ensureOwned(runner, 'layouts', b.layout_id, req.tenantId, 'Layout');
   if (layout.project_id.toLowerCase() !== b.project_id.toLowerCase()) throw badRequest('Layout does not belong to the selected project');
-  if (layout.status !== 'PUBLISHED') throw unprocessable('Layout must be published before plots can be booked');
+  if (allowDraft ? layout.status === 'ARCHIVED' : layout.status !== 'PUBLISHED') throw unprocessable(allowDraft ? 'This layout is archived, so its plots cannot be sold' : 'Layout must be published before plots can be booked');
   const ids = b.plots.map(p => p.plot_id.toLowerCase());
   if (new Set(ids).size !== ids.length) throw badRequest('A plot is selected more than once');
   const plots = [];
   for (const sel of b.plots) {
-    const p = await runner.one(`SELECT * FROM plots ${lock ? 'WITH (UPDLOCK, HOLDLOCK, ROWLOCK)' : ''} WHERE id=@id AND tenant_id=@t`, { id: sel.plot_id, t: req.tenantId });
+    const p = await runner.one(`SELECT p.*, pln.plot_label FROM plots p ${lock ? 'WITH (UPDLOCK, HOLDLOCK, ROWLOCK)' : ''} ${plotLabel('p')} WHERE p.id=@id AND p.tenant_id=@t`, { id: sel.plot_id, t: req.tenantId });
     if (!p) throw badRequest('Plot not found');
-    if (p.layout_id.toLowerCase() !== layout.id.toLowerCase()) throw badRequest(`Plot ${p.site_number} is not in the selected layout`);
+    if (p.layout_id.toLowerCase() !== layout.id.toLowerCase()) throw badRequest(`Plot ${p.plot_label} is not in the selected layout`);
     const hold = p.status === 'HOLD' ? await runner.one("SELECT * FROM plot_holds WHERE plot_id=@p AND status='ACTIVE'", { p: p.id }) : null;
     const customerIds = b.customers.map(c => c.customer_id.toLowerCase());
     const holdOk = hold && ((hold.customer_id && customerIds.includes(hold.customer_id.toLowerCase())) || (b.enquiry_id && hold.enquiry_id?.toLowerCase() === b.enquiry_id.toLowerCase())
@@ -49,7 +50,7 @@ async function computeBooking(runner, req, b, { lock = false } = {}) {
     const area = sel.agreed_area > 0 ? sel.agreed_area : Number(p.area_sqft);
     plots.push({
       plot: p, hold, available: available && !active, reason: active ? `already allocated to ${active.booking_number}` : !available ? `is ${p.status.toLowerCase().replace(/_/g, ' ')}` : null,
-      plot_id: p.id, site_number: p.site_number, agreed_area: area, rate: sel.rate, amount: mul(area, sel.rate),
+      plot_id: p.id, site_number: p.plot_label, agreed_area: area, rate: sel.rate, amount: mul(area, sel.rate),
       standard_rate: Number(p.standard_rate), special_rate: p.special_rate == null ? null : Number(p.special_rate),
     });
   }
@@ -89,6 +90,59 @@ r.post('/bookings/preview', requirePerm('bookings.create'), ah(async (req, res) 
   });
 }));
 
+/** Book plots inside a transaction: the bookings row. idem: idempotency key; allowDraft: the layout need not be published (Sell plot). */
+export async function createBooking(tx, req, b, { idem = null, allowDraft = false } = {}) {
+  const employeeId = b.employee_id || req.employeeId || null;
+  const bookingDate = b.booking_date || new Date().toISOString().slice(0, 10);
+  const c = await computeBooking(tx, req, b, { lock: true, allowDraft });
+  const bad = c.plots.filter(p => !p.available);
+  if (bad.length) throw conflict(`Booking not created - plot ${bad.map(p => `${p.site_number} ${p.reason}`).join('; ')}`);
+  if (employeeId) await ensureOwned(tx, 'employees', employeeId, req.tenantId, 'Employee');
+  let enquiry = null;
+  if (b.enquiry_id) enquiry = await ensureOwned(tx, 'enquiries', b.enquiry_id, req.tenantId, 'Enquiry');
+  const primary = [...b.customers].sort((x, y) => y.ownership_share - x.ownership_share)[0];
+  const num = await nextNumber(tx, req.tenantId, 'BOOKING', bookingDate);
+  const bk = await tx.one(`INSERT INTO bookings(tenant_id,booking_number,booking_date,customer_id,project_id,layout_id,enquiry_id,employee_id,gross_amount,discount,final_amount,status,remarks,idempotency_key,created_by)
+    OUTPUT inserted.* VALUES (@t,@n,@d,@c,@p,@l,@e,@em,@g,@di,@f,'BOOKED',@r,@k,@u)`,
+  { t: req.tenantId, n: num, d: bookingDate, c: primary.customer_id, p: b.project_id, l: b.layout_id, e: b.enquiry_id, em: employeeId, g: c.gross_amount, di: c.discount, f: c.final_amount, r: b.remarks, k: idem, u: req.user.id });
+  for (const p of c.plots) {
+    await tx.exec('INSERT INTO booking_plots(tenant_id,booking_id,plot_id,agreed_area,rate,amount,is_active) VALUES (@t,@b,@p,@a,@r,@am,1)',
+      { t: req.tenantId, b: bk.id, p: p.plot_id, a: p.agreed_area, r: p.rate, am: p.amount });
+    if (p.hold) await tx.exec("UPDATE plot_holds SET status='CONVERTED', released_at=SYSUTCDATETIME(), released_by=@u WHERE id=@h", { h: p.hold.id, u: req.user.id });
+    await setPlotStatus(tx, req, p.plot, 'BOOKED', `Booked under ${num}`, 'BOOKING', bk.id);
+  }
+  for (const cu of c.customers) {
+    await tx.exec('INSERT INTO booking_customers(tenant_id,booking_id,customer_id,ownership_share,purchaser_type) VALUES (@t,@b,@c,@s,@pt)',
+      { t: req.tenantId, b: bk.id, c: cu.id, s: cu.ownership_share, pt: cu.id.toLowerCase() === primary.customer_id.toLowerCase() ? 'PRIMARY' : 'JOINT' });
+  }
+  for (const br of c.brokers) {
+    const bb = await tx.one(`INSERT INTO booking_brokers(tenant_id,booking_id,broker_id,commission_basis,commission_rate,share_percentage,base_amount,commission_amount)
+      OUTPUT inserted.id VALUES (@t,@b,@br,@cb,@cr,@sp,@ba,@ca)`,
+    { t: req.tenantId, b: bk.id, br: br.broker_id, cb: br.commission_basis, cr: br.commission_rate, sp: br.share_percentage, ba: br.base_amount, ca: br.commission_amount });
+    await tx.exec(`INSERT INTO commission_payables(tenant_id,booking_broker_id,booking_id,broker_id,amount,status,created_by) VALUES (@t,@bb,@b,@br,@a,'PENDING_APPROVAL',@u)`,
+      { t: req.tenantId, bb: bb.id, b: bk.id, br: br.broker_id, a: br.commission_amount, u: req.user.id });
+  }
+  await tx.exec('INSERT INTO booking_terms(tenant_id,booking_id,payment_terms,advance_amount,expected_registration_date) VALUES (@t,@b,@pt,@aa,@er)',
+    { t: req.tenantId, b: bk.id, pt: b.payment_terms, aa: b.advance_amount, er: b.expected_registration_date });
+  await tx.exec('INSERT INTO booking_price_history(tenant_id,booking_id,old_amount,new_amount,new_discount,reason,approved_by) VALUES (@t,@b,NULL,@f,@d,@r,@u)',
+    { t: req.tenantId, b: bk.id, f: c.final_amount, d: c.discount, r: 'Initial booking value', u: req.user.id });
+  await logBookingStatus(tx, req, bk.id, null, 'BOOKED', 'Booking confirmed');
+  if (enquiry && enquiry.status !== 'CONVERTED') {
+    await tx.exec("UPDATE enquiries SET status='CONVERTED', updated_at=SYSUTCDATETIME() WHERE id=@e", { e: enquiry.id });
+    await logEnquiryStatus(tx, req, enquiry.id, enquiry.status, 'CONVERTED', `Booking ${num}`);
+    await tx.exec("UPDATE followups SET status='COMPLETED', completed_at=SYSUTCDATETIME(), notes=CONCAT(COALESCE(notes+' ',''),'[closed: converted to booking]') WHERE enquiry_id=@e AND status='PENDING'", { e: enquiry.id });
+  }
+  await audit(req, 'CREATE', 'booking', bk.id, null, { booking_number: num, ...b }, tx);
+  return bk;
+}
+
+/** A booking that failed because another one was saved at the same moment: a clear error for a taken plot, or what replay() finds when the same request was sent twice. */
+export async function sameMomentBooking(e, replay) {
+  if (e.number !== 2601 && e.number !== 2627) return null;
+  if (/ux_booking_plots_active/.test(e.message)) throw conflict('Another booking for one of these plots was confirmed at the same moment. Please refresh and try again.');
+  return /ux_bookings_idem/.test(e.message) ? replay() : null;
+}
+
 // POST /bookings - atomic confirmation (spec 6.5)
 r.post('/bookings', requirePerm('bookings.create'), ah(async (req, res) => {
   const b = parse(bookingSchema, req.body);
@@ -97,58 +151,12 @@ r.post('/bookings', requirePerm('bookings.create'), ah(async (req, res) => {
     const prior = await db.one('SELECT id, booking_number FROM bookings WHERE tenant_id=@t AND idempotency_key=@k', { t: req.tenantId, k: idem });
     if (prior) return res.status(200).json({ ...prior, idempotent_replay: true });
   }
-  const employeeId = b.employee_id || req.employeeId || null;
-  const bookingDate = b.booking_date || new Date().toISOString().slice(0, 10);
   let result;
   try {
-    result = await withTx(async tx => {
-      const c = await computeBooking(tx, req, b, { lock: true });
-      const bad = c.plots.filter(p => !p.available);
-      if (bad.length) throw conflict(`Booking not created - plot ${bad.map(p => `${p.site_number} ${p.reason}`).join('; ')}`);
-      if (employeeId) await ensureOwned(tx, 'employees', employeeId, req.tenantId, 'Employee');
-      let enquiry = null;
-      if (b.enquiry_id) enquiry = await ensureOwned(tx, 'enquiries', b.enquiry_id, req.tenantId, 'Enquiry');
-      const primary = [...b.customers].sort((x, y) => y.ownership_share - x.ownership_share)[0];
-      const num = await nextNumber(tx, req.tenantId, 'BOOKING', bookingDate);
-      const bk = await tx.one(`INSERT INTO bookings(tenant_id,booking_number,booking_date,customer_id,project_id,layout_id,enquiry_id,employee_id,gross_amount,discount,final_amount,status,remarks,idempotency_key,created_by)
-        OUTPUT inserted.* VALUES (@t,@n,@d,@c,@p,@l,@e,@em,@g,@di,@f,'BOOKED',@r,@k,@u)`,
-      { t: req.tenantId, n: num, d: bookingDate, c: primary.customer_id, p: b.project_id, l: b.layout_id, e: b.enquiry_id, em: employeeId, g: c.gross_amount, di: c.discount, f: c.final_amount, r: b.remarks, k: idem, u: req.user.id });
-      for (const p of c.plots) {
-        await tx.exec('INSERT INTO booking_plots(tenant_id,booking_id,plot_id,agreed_area,rate,amount,is_active) VALUES (@t,@b,@p,@a,@r,@am,1)',
-          { t: req.tenantId, b: bk.id, p: p.plot_id, a: p.agreed_area, r: p.rate, am: p.amount });
-        if (p.hold) await tx.exec("UPDATE plot_holds SET status='CONVERTED', released_at=SYSUTCDATETIME(), released_by=@u WHERE id=@h", { h: p.hold.id, u: req.user.id });
-        await setPlotStatus(tx, req, p.plot, 'BOOKED', `Booked under ${num}`, 'BOOKING', bk.id);
-      }
-      for (const cu of c.customers) {
-        await tx.exec('INSERT INTO booking_customers(tenant_id,booking_id,customer_id,ownership_share,purchaser_type) VALUES (@t,@b,@c,@s,@pt)',
-          { t: req.tenantId, b: bk.id, c: cu.id, s: cu.ownership_share, pt: cu.id.toLowerCase() === primary.customer_id.toLowerCase() ? 'PRIMARY' : 'JOINT' });
-      }
-      for (const br of c.brokers) {
-        const bb = await tx.one(`INSERT INTO booking_brokers(tenant_id,booking_id,broker_id,commission_basis,commission_rate,share_percentage,base_amount,commission_amount)
-          OUTPUT inserted.id VALUES (@t,@b,@br,@cb,@cr,@sp,@ba,@ca)`,
-        { t: req.tenantId, b: bk.id, br: br.broker_id, cb: br.commission_basis, cr: br.commission_rate, sp: br.share_percentage, ba: br.base_amount, ca: br.commission_amount });
-        await tx.exec(`INSERT INTO commission_payables(tenant_id,booking_broker_id,booking_id,broker_id,amount,status,created_by) VALUES (@t,@bb,@b,@br,@a,'PENDING_APPROVAL',@u)`,
-          { t: req.tenantId, bb: bb.id, b: bk.id, br: br.broker_id, a: br.commission_amount, u: req.user.id });
-      }
-      await tx.exec('INSERT INTO booking_terms(tenant_id,booking_id,payment_terms,advance_amount,expected_registration_date) VALUES (@t,@b,@pt,@aa,@er)',
-        { t: req.tenantId, b: bk.id, pt: b.payment_terms, aa: b.advance_amount, er: b.expected_registration_date });
-      await tx.exec('INSERT INTO booking_price_history(tenant_id,booking_id,old_amount,new_amount,new_discount,reason,approved_by) VALUES (@t,@b,NULL,@f,@d,@r,@u)',
-        { t: req.tenantId, b: bk.id, f: c.final_amount, d: c.discount, r: 'Initial booking value', u: req.user.id });
-      await logBookingStatus(tx, req, bk.id, null, 'BOOKED', 'Booking confirmed');
-      if (enquiry && enquiry.status !== 'CONVERTED') {
-        await tx.exec("UPDATE enquiries SET status='CONVERTED', updated_at=SYSUTCDATETIME() WHERE id=@e", { e: enquiry.id });
-        await logEnquiryStatus(tx, req, enquiry.id, enquiry.status, 'CONVERTED', `Booking ${num}`);
-        await tx.exec("UPDATE followups SET status='COMPLETED', completed_at=SYSUTCDATETIME(), notes=CONCAT(COALESCE(notes+' ',''),'[closed: converted to booking]') WHERE enquiry_id=@e AND status='PENDING'", { e: enquiry.id });
-      }
-      await audit(req, 'CREATE', 'booking', bk.id, null, { booking_number: num, ...b }, tx);
-      return bk;
-    });
+    result = await withTx(tx => createBooking(tx, req, b, { idem }));
   } catch (e) {
-    if ((e.number === 2601 || e.number === 2627) && /ux_booking_plots_active/.test(e.message)) throw conflict('Another booking for one of these plots was confirmed at the same moment. Please refresh and try again.');
-    if ((e.number === 2601 || e.number === 2627) && /ux_bookings_idem/.test(e.message)) {
-      const prior = await db.one('SELECT id, booking_number FROM bookings WHERE tenant_id=@t AND idempotency_key=@k', { t: req.tenantId, k: idem });
-      return res.status(200).json({ ...prior, idempotent_replay: true });
-    }
+    const prior = await sameMomentBooking(e, () => db.one('SELECT id, booking_number FROM bookings WHERE tenant_id=@t AND idempotency_key=@k', { t: req.tenantId, k: idem }));
+    if (prior) return res.status(200).json({ ...prior, idempotent_replay: true });
     throw e;
   }
   res.status(201).json(result);
@@ -164,7 +172,7 @@ r.get('/bookings', requirePerm('bookings.view'), ah(async (req, res) => {
   if (q.active === '1') w.raw("b.status NOT IN ('CANCELLED')");
   const out = await paginate(db, {
     select: `b.*, c.name AS customer_name, c.mobile AS customer_mobile, pr.name AS project_name, l.name AS layout_name, em.name AS employee_name,
-      (SELECT STRING_AGG(pl.site_number, ', ') FROM booking_plots bp JOIN plots pl ON pl.id=bp.plot_id WHERE bp.booking_id=b.id) AS plots,
+      (SELECT STRING_AGG(pln.plot_label, ', ') FROM booking_plots bp JOIN plots pl ON pl.id=bp.plot_id ${plotLabel('pl')} WHERE bp.booking_id=b.id) AS plots,
       (SELECT STRING_AGG(x.name, ', ') FROM booking_brokers bb JOIN brokers x ON x.id=bb.broker_id WHERE bb.booking_id=b.id) AS brokers,
       COALESCE((SELECT SUM(ra.allocated_amount) FROM receipt_allocations ra JOIN receipts r ON r.id=ra.receipt_id WHERE ra.booking_id=b.id AND r.status='POSTED'),0)
         - COALESCE((SELECT SUM(rf.amount) FROM refunds rf WHERE rf.booking_id=b.id AND rf.status='PAID'),0) AS net_collected`,
@@ -193,8 +201,8 @@ async function getBooking(req, id, runner = db) {
 r.get('/bookings/:id', requirePerm('bookings.view'), ah(async (req, res) => {
   const b = await getBooking(req, req.params.id);
   const p = { b: b.id, t: req.tenantId };
-  b.plots = await db.query(`SELECT bp.*, pl.site_number, pl.area_sqft, pl.facing, pl.length_ft, pl.width_ft, pl.status AS plot_status, pl.road_width_ft, pl.plot_type,
-    rg.id AS registration_id, rg.registration_number, rg.registration_date FROM booking_plots bp JOIN plots pl ON pl.id=bp.plot_id
+  b.plots = await db.query(`SELECT bp.*, pln.plot_label AS site_number, pl.area_sqft, pl.facing, pl.length_ft, pl.width_ft, pl.status AS plot_status, pl.road_width_ft, pl.plot_type,
+    rg.id AS registration_id, rg.registration_number, rg.registration_date FROM booking_plots bp JOIN plots pl ON pl.id=bp.plot_id ${plotLabel('pl')}
     LEFT JOIN registrations rg ON rg.booking_plot_id=bp.id WHERE bp.booking_id=@b`, p);
   b.customers = await db.query(`SELECT bc.*, c.name, c.mobile, c.customer_code, c.address, c.email FROM booking_customers bc JOIN customers c ON c.id=bc.customer_id WHERE bc.booking_id=@b ORDER BY bc.purchaser_type DESC, bc.ownership_share DESC`, p);
   b.brokers = await db.query(`SELECT bb.*, br.name AS broker_name, br.broker_code, cp.id AS payable_id, cp.status AS payable_status, cp.amount AS payable_amount,
@@ -209,7 +217,7 @@ r.get('/bookings/:id', requirePerm('bookings.view'), ah(async (req, res) => {
     WHERE ra.booking_id=@b ORDER BY r.receipt_date`, p);
   b.refunds = await db.query('SELECT * FROM refunds WHERE booking_id=@b ORDER BY refund_date', p);
   b.agreements = await db.query('SELECT * FROM agreements WHERE booking_id=@b ORDER BY agreement_date DESC', p);
-  b.registrations = await db.query(`SELECT rg.*, pl.site_number FROM registrations rg JOIN booking_plots bp ON bp.id=rg.booking_plot_id JOIN plots pl ON pl.id=bp.plot_id WHERE rg.booking_id=@b`, p);
+  b.registrations = await db.query(`SELECT rg.*, pln.plot_label AS site_number FROM registrations rg JOIN booking_plots bp ON bp.id=rg.booking_plot_id JOIN plots pl ON pl.id=bp.plot_id ${plotLabel('pl')} WHERE rg.booking_id=@b`, p);
   b.balance = await bookingBalance(db, req.tenantId, b.id);
   res.json(b);
 }));
@@ -387,7 +395,7 @@ r.get('/bookings/:id/pdf', requirePerm('bookings.view'), ah(async (req, res) => 
   const bk = await getBooking(req, req.params.id);
   const type = req.query.type === 'allotment' ? 'allotment' : 'booking';
   const company = await db.one('SELECT * FROM tenants WHERE id=@t', { t: req.tenantId });
-  const plots = await db.query('SELECT bp.*, pl.site_number, pl.facing, pl.length_ft, pl.width_ft FROM booking_plots bp JOIN plots pl ON pl.id=bp.plot_id WHERE bp.booking_id=@b', { b: bk.id });
+  const plots = await db.query(`SELECT bp.*, pln.plot_label AS site_number, pl.facing, pl.length_ft, pl.width_ft FROM booking_plots bp JOIN plots pl ON pl.id=bp.plot_id ${plotLabel('pl')} WHERE bp.booking_id=@b`, { b: bk.id });
   const buyers = await db.query('SELECT bc.*, c.name, c.mobile, c.address FROM booking_customers bc JOIN customers c ON c.id=bc.customer_id WHERE bc.booking_id=@b ORDER BY bc.purchaser_type DESC', { b: bk.id });
   const terms = await db.one('SELECT * FROM booking_terms WHERE booking_id=@b', { b: bk.id });
   const bal = await bookingBalance(db, req.tenantId, bk.id);
@@ -423,10 +431,10 @@ r.get('/registrations', requirePerm('registrations.view'), ah(async (req, res) =
   const q = req.query;
   if (q.view === 'pending' || q.view === 'overdue') {
     const rows = await db.query(`SELECT b.id AS booking_id, b.booking_number, b.booking_date, b.status, c.name AS customer_name, c.mobile, pr.name AS project_name, l.name AS layout_name,
-        pl.site_number, bp.id AS booking_plot_id, bp.amount, bt.expected_registration_date,
+        pln.plot_label AS site_number, bp.id AS booking_plot_id, bp.amount, bt.expected_registration_date,
         CASE WHEN bt.expected_registration_date < CAST(SYSUTCDATETIME() AS DATE) THEN 1 ELSE 0 END AS overdue
       FROM booking_plots bp JOIN bookings b ON b.id=bp.booking_id JOIN plots pl ON pl.id=bp.plot_id JOIN customers c ON c.id=b.customer_id
-      JOIN projects pr ON pr.id=b.project_id JOIN layouts l ON l.id=b.layout_id LEFT JOIN booking_terms bt ON bt.booking_id=b.id
+      JOIN projects pr ON pr.id=b.project_id JOIN layouts l ON l.id=b.layout_id LEFT JOIN booking_terms bt ON bt.booking_id=b.id ${plotLabel('pl')}
       WHERE b.tenant_id=@t AND bp.is_active=1 AND b.status IN ('BOOKED','AGREEMENT_COMPLETED','PARTIALLY_REGISTERED')
         AND NOT EXISTS (SELECT 1 FROM registrations rg WHERE rg.booking_plot_id=bp.id)
         AND (@p IS NULL OR b.project_id=@p) AND ${bookingScope(req)}
@@ -440,9 +448,9 @@ r.get('/registrations', requirePerm('registrations.view'), ah(async (req, res) =
   const w = new Where('rg.tenant_id=@t', { t: req.tenantId }).add('b.project_id=?', q.project_id).add('rg.registration_date >= ?', q.from).add('rg.registration_date <= ?', q.to)
     .add('(rg.registration_number LIKE ? OR b.booking_number LIKE ? OR c.name LIKE ?)', q.q ? `%${q.q}%` : null).raw(bookingScope(req));
   const out = await paginate(db, {
-    select: `rg.*, b.booking_number, c.name AS customer_name, pr.name AS project_name, l.name AS layout_name, pl.site_number`,
+    select: `rg.*, b.booking_number, c.name AS customer_name, pr.name AS project_name, l.name AS layout_name, pln.plot_label AS site_number`,
     from: `FROM registrations rg JOIN bookings b ON b.id=rg.booking_id JOIN booking_plots bp ON bp.id=rg.booking_plot_id JOIN plots pl ON pl.id=bp.plot_id
-      JOIN customers c ON c.id=b.customer_id JOIN projects pr ON pr.id=b.project_id JOIN layouts l ON l.id=b.layout_id ${w.sql}`,
+      JOIN customers c ON c.id=b.customer_id JOIN projects pr ON pr.id=b.project_id JOIN layouts l ON l.id=b.layout_id ${plotLabel('pl')} ${w.sql}`,
     params: w.params, q, all: q.all === '1', order: 'ORDER BY rg.registration_date DESC',
   });
   if (await maybeExport(req, res, { filename: 'registrations', title: 'Completed registrations', rows: out.data, columns: [

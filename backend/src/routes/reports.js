@@ -6,6 +6,7 @@ import { requirePerm, requireTenant } from '../middleware/auth.js';
 import { maybeExport } from '../utils/export.js';
 import { scopeFilter } from '../services/scope.js';
 import { round2 } from '../utils/money.js';
+import { plotLabel } from '../services/plotNumbers.js';
 
 const r = Router();
 r.use(requireTenant);
@@ -78,8 +79,8 @@ r.get('/dashboard/summary', ah(async (req, res) => {
       SUM(CASE WHEN f.status='PENDING' AND CAST(f.scheduled_at AS DATE)>CAST(SYSUTCDATETIME() AS DATE) THEN 1 ELSE 0 END) AS upcoming
     FROM employees em LEFT JOIN followups f ON f.employee_id=em.id AND f.status='PENDING'
     WHERE em.tenant_id=@t AND em.status='ACTIVE' AND ${req.dataScope === 'ASSIGNED' ? scopeFilter(req, { employeeCol: 'em.id' }) : '1=1'} GROUP BY em.id, em.name ORDER BY overdue DESC, due_today DESC`, p);
-  const pendingReg = await db.query(`SELECT TOP 8 b.id, b.booking_number, c.name AS customer_name, pl.site_number, bt.expected_registration_date FROM booking_plots bp JOIN bookings b ON b.id=bp.booking_id
-    JOIN plots pl ON pl.id=bp.plot_id JOIN customers c ON c.id=b.customer_id LEFT JOIN booking_terms bt ON bt.booking_id=b.id
+  const pendingReg = await db.query(`SELECT TOP 8 b.id, b.booking_number, c.name AS customer_name, pln.plot_label AS site_number, bt.expected_registration_date FROM booking_plots bp JOIN bookings b ON b.id=bp.booking_id
+    JOIN plots pl ON pl.id=bp.plot_id JOIN customers c ON c.id=b.customer_id LEFT JOIN booking_terms bt ON bt.booking_id=b.id ${plotLabel('pl')}
     WHERE ${bkWhere} AND bp.is_active=1 AND b.status IN ('BOOKED','AGREEMENT_COMPLETED','PARTIALLY_REGISTERED') AND NOT EXISTS (SELECT 1 FROM registrations rg WHERE rg.booking_plot_id=bp.id)
     ORDER BY CASE WHEN bt.expected_registration_date IS NULL THEN 1 ELSE 0 END, bt.expected_registration_date`, p);
   let collectionReminders = [];
@@ -130,7 +131,7 @@ r.get('/reports/bookings', requirePerm('reports.view'), ah(async (req, res) => r
     { key: 'discount', header: 'Discount', money: true }, { key: 'final_amount', header: 'Net', money: true }, { key: 'employee_name', header: 'Employee' }, { key: 'brokers', header: 'Brokers' }, { key: 'status', header: 'Status' }],
   params: { ...filters(req), s: req.query.status || null },
   sql: `SELECT b.booking_number, b.booking_date, c.name AS customer_name, pr.name AS project_name, b.gross_amount, b.discount, b.final_amount, b.status, em.name AS employee_name,
-    (SELECT STRING_AGG(pl.site_number, ', ') FROM booking_plots bp JOIN plots pl ON pl.id=bp.plot_id WHERE bp.booking_id=b.id) AS plots,
+    (SELECT STRING_AGG(pln.plot_label, ', ') FROM booking_plots bp JOIN plots pl ON pl.id=bp.plot_id ${plotLabel('pl')} WHERE bp.booking_id=b.id) AS plots,
     (SELECT SUM(bp.agreed_area) FROM booking_plots bp WHERE bp.booking_id=b.id) AS area,
     (SELECT STRING_AGG(x.name, ', ') FROM booking_brokers bb JOIN brokers x ON x.id=bb.broker_id WHERE bb.booking_id=b.id) AS brokers
     FROM bookings b JOIN customers c ON c.id=b.customer_id JOIN projects pr ON pr.id=b.project_id LEFT JOIN employees em ON em.id=b.employee_id

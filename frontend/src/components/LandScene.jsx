@@ -141,9 +141,12 @@ function addTrees(scene, spots, seed) {
  *   facing: 'NORTH'|'SOUTH'|'EAST'|'WEST', ghost, highlight, dims: { x: '30 ft', z: '40 ft' } }], focus: { x, z } } — fractions
  *   of the side like `areas`. `dims` puts measurement labels on a plot's north and west edges; `focus` centres the camera there.
  * features: decorations (lib/siteFeatures.js readFeatures): parks, drains, street lights, the entrance arch, road width between layouts.
+ * shape: the land's real outline instead of the square: { pts: [{ x, z }], edges: [{ key, len, mid: { x, z }, nx, nz, ra, rb, label }],
+ *   layouts: [{ label, color, current, pts, tag: { x, z }, roads: [corners], plots: [{ number, ghost, highlight, label, color, opacity, angle, pts }] }], free: the outline of the land in no layout (null: none) }, clockwise,
+ *   centred on 0,0 as fractions of sideFt (then the land's longest extent); edges as lib/landShape.js shapeEdges.
  * resetKey: change it to put the camera back. onAzimuth(rad): called every frame for a compass.
  */
-export default function LandScene({ sideFt, areas = [], free = { x0: 0, x1: 1, z0: 0, z1: 1 }, plan = null, roadSides = [], entrance = null, features = null, height = 340, resetKey = 0, onAzimuth, onError }) {
+export default function LandScene({ sideFt, areas = [], free = { x0: 0, x1: 1, z0: 0, z1: 1 }, plan = null, roadSides = [], entrance = null, features = null, shape = null, height = 340, resetKey = 0, onAzimuth, onError }) {
   const host = useRef(null);
   const api = useRef(null);
 
@@ -205,8 +208,46 @@ export default function LandScene({ sideFt, areas = [], free = { x0: 0, x1: 1, z
     under.rotation.x = -Math.PI / 2; under.position.y = -T - 0.5; scene.add(under);
 
     // The plot: grass
-    const grass = new THREE.Mesh(new THREE.PlaneGeometry(S, S), new THREE.MeshStandardMaterial({ map: track(grassTexture(clamp(sideFt / 30, 3, 40))), roughness: 0.95 }));
+    /** A flat polygon on the ground from scene points [x, z]; uvOf(x, z) places the texture. */
+    const polyGeo = (pts, uvOf) => {
+      const g = new THREE.ShapeGeometry(new THREE.Shape(pts.map(([x, z]) => new THREE.Vector2(x, -z))));
+      const p = g.attributes.position;
+      for (let i = 0; i < p.count; i++) g.attributes.uv.setXY(i, ...uvOf(p.getX(i), -p.getY(i)));
+      return g;
+    };
+    const outline = shape?.pts.map(p => [p.x * S, p.z * S]);
+    const grass = new THREE.Mesh(outline ? polyGeo(outline, (x, z) => [x / S + 0.5, 0.5 - z / S]) : new THREE.PlaneGeometry(S, S),
+      new THREE.MeshStandardMaterial({ map: track(grassTexture(clamp(sideFt / 30, 3, 40))), roughness: 0.95 }));
     grass.rotation.x = -Math.PI / 2; grass.position.y = 0.04; grass.receiveShadow = true; scene.add(grass);
+
+    // the layouts of a land drawn in its real shape: a wash of colour, a white boundary line and a name tag
+    const shapeRoad = shape && new THREE.MeshStandardMaterial({ color: '#45494e', roughness: 0.95 }), shapeGrass = shape && new THREE.MeshStandardMaterial({ map: track(plotGrassTexture()), roughness: 0.95 });
+    shape?.layouts?.forEach(l => {
+      const pts = l.pts.map(p => [p.x * S, p.z * S]);
+      const mesh = new THREE.Mesh(polyGeo(pts, () => [0, 0]), new THREE.MeshStandardMaterial({ color: l.color, roughness: 0.85, transparent: true, opacity: l.current ? 0.7 : 0.45, polygonOffset: true, polygonOffsetFactor: -1 }));
+      mesh.rotation.x = -Math.PI / 2; mesh.position.y = 0.12; mesh.receiveShadow = true; scene.add(mesh);
+      pts.forEach(([ax, az], i) => {
+        const [bx, bz] = pts[(i + 1) % pts.length], line = new THREE.Mesh(new THREE.BoxGeometry(Math.hypot(bx - ax, bz - az), 0.16, 0.4), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.7 }));
+        line.position.set((ax + bx) / 2, 0.2, (az + bz) / 2); line.rotation.y = -Math.atan2(bz - az, bx - ax); scene.add(line);
+      });
+      const flatPoly = (q, y, mat) => { const m = new THREE.Mesh(polyGeo(q, (x, z) => [x / 20, z / 20]), mat); m.rotation.x = -Math.PI / 2; m.position.y = y; m.receiveShadow = true; scene.add(m); };
+      l.roads.forEach(q => flatPoly(q.map(p => [p.x * S, p.z * S]), 0.14, shapeRoad));
+      l.plots.forEach(q => {
+        const c = q.pts.map(p => [p.x * S, p.z * S]), [a, b, d] = c, mx = (a[0] + d[0]) / 2, mz = (a[1] + d[1]) / 2;
+        flatPoly(c, 0.17, shapeGrass);
+        const wash = q.ghost ? ['#ffffff', 0.3] : q.color ? [q.color, q.highlight ? 0.7 : q.opacity ?? 0.5] : null;
+        if (wash) flatPoly(c, 0.19, new THREE.MeshStandardMaterial({ color: wash[0], roughness: 0.9, transparent: true, opacity: wash[1], polygonOffset: true, polygonOffsetFactor: -2 }));
+        const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(c.flatMap(([x, z]) => [x, 0.24, z]), 3));
+        scene.add(new THREE.LineLoop(g, new THREE.LineBasicMaterial({ color: q.highlight ? '#ffb703' : '#ffffff' })));
+        const w = Math.hypot(b[0] - a[0], b[1] - a[1]), h = Math.hypot(d[0] - b[0], d[1] - b[1]), tw = Math.min(w * 0.7, h * 1.1);
+        if (q.number && tw > 0.4 && l.plots.length <= 600) {
+          const decal = new THREE.Mesh(new THREE.PlaneGeometry(tw, tw / 2), new THREE.MeshBasicMaterial({ map: track(numberTexture(q.number, '', q.ghost)), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 }));
+          decal.rotation.set(-Math.PI / 2, 0, -Math.atan(Math.tan(q.angle))); decal.position.set(mx, 0.26, mz); scene.add(decal); // along the rows, never upside down from the south
+        }
+        if (q.highlight && q.label) { const t = label(q.label, { bg: q.color, fg: '#fff', h: 0.05 }); t.position.set(mx, 7, mz); t.renderOrder = 15; scene.add(t); }
+      });
+      const tag = label(l.label, { bg: l.color, fg: '#ffffff', h: 0.045 }); tag.position.set(l.tag.x * S, 3, l.tag.z * S); tag.renderOrder = 12; scene.add(tag);
+    });
 
     // Layouts: each is a rectangle with an asphalt border (the roads between layouts) and plot marking lines.
     const W = f => f * S - S / 2; // fraction → scene coordinate
@@ -407,9 +448,29 @@ export default function LandScene({ sideFt, areas = [], free = { x0: 0, x1: 1, z
     const sides = new Set(roadSides.length ? roadSides : ['S']); // not entered: assume a road on the south
     if (entrance) sides.add(entrance); // the main entrance always has a road
     const gateSide = entrance || ['S', 'E', 'W', 'N'].find(x => sides.has(x));
-    const ROT = { S: 0, E: Math.PI / 2, N: Math.PI, W: -Math.PI / 2 };
-    // world (x, z) → that side's own frame, where the side's wall is at z = +S/2
-    const toLocal = (side, x, z) => ({ S: [x, z], N: [-x, -z], E: [-z, x], W: [z, -x] })[side];
+    // each side's frame: turned to face outward and moved so its wall is at z = +S/2, centred on x = 0; L = the wall's length.
+    // ra / rb: see shapeEdges (its corner a is at the frame's +x end)
+    const frame = Object.fromEntries(shape
+      ? shape.edges.map(e => [e.key, { L: e.len * S, rot: Math.atan2(e.nx, e.nz), x: e.mid.x * S - e.nx * S / 2, z: e.mid.z * S - e.nz * S / 2, ra: e.ra, rb: e.rb }])
+      : [['S', 0], ['E', Math.PI / 2], ['N', Math.PI], ['W', -Math.PI / 2]].map(([key, rot]) => [key, { L: S, rot, x: 0, z: 0, ra: 0, rb: 0 }]));
+    // world (x, z) → that side's own frame, and back
+    const toLocal = (side, x, z) => { const f = frame[side], c = Math.cos(f.rot), s = Math.sin(f.rot), dx = x - f.x, dz = z - f.z; return [dx * c - dz * s, dx * s + dz * c]; };
+    const toWorld = (side, x, z) => { const f = frame[side], c = Math.cos(f.rot), s = Math.sin(f.rot); return [f.x + x * c + z * s, f.z - x * s + z * c]; };
+    // how far a side's road runs either way at depth z: past the terrain's edge, or up to the next road at an inward corner
+    const roadEnds = (side, z) => { const f = frame[side], d = z - S / 2; return [f.rb ? -f.L / 2 + d * f.rb : -B * 2, f.ra ? f.L / 2 - d * f.ra : B * 2]; };
+    const nearRoad = (side, x, z, m) => { const [lx, lz] = toLocal(side, x, z), [lo, hi] = roadEnds(side, lz); return Math.abs(lz - ROAD_Z) < m && lx > lo && lx < hi; };
+    const freeLand = shape?.layouts ? shape.free?.map(p => [p.x * S, p.z * S]) : outline; // where the trees inside the land go
+    /** Is (x, z) in the land (or a part of it), at least m inside its boundary (m < 0: or up to -m outside it)? */
+    const inLand = (x, z, m, poly = outline) => {
+      let odd = false, dist = Infinity;
+      poly.forEach(([ax, az], i) => {
+        const [bx, bz] = poly[(i + 1) % poly.length], dx = bx - ax, dz = bz - az;
+        if ((az > z) !== (bz > z) && x < ax + ((z - az) / dz) * dx) odd = !odd;
+        const t = clamp(((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1), 0, 1);
+        dist = Math.min(dist, Math.hypot(x - ax - t * dx, z - az - t * dz));
+      });
+      return (odd ? dist : -dist) > m;
+    };
     const wallH = clamp(5 * k, 0.9, 4), wallT = clamp(0.75 * k, 0.35, 1.2);
     const wallMat = new THREE.MeshStandardMaterial({ color: '#d9d3c7', roughness: 0.95 });
     const capMat = new THREE.MeshStandardMaterial({ color: '#b5aa96', roughness: 0.9 });
@@ -417,7 +478,7 @@ export default function LandScene({ sideFt, areas = [], free = { x0: 0, x1: 1, z
     const dashMat = new THREE.MeshBasicMaterial({ color: '#f2f2e8' });
     const arch = features?.arch ? archSize(features.arch) : null;
     const archGate = arch && archAtGate(arch); // over the main entrance, else where it was dropped on the plan
-    const gate = archGate ? clamp(arch.widthFt * k, 3, S * 0.4) : Math.min(S * 0.12, clamp(24 * k, 3, 14));
+    const gate = archGate ? clamp(arch.widthFt * k, 3, frame[gateSide].L * 0.4) : Math.min(frame[gateSide].L * (shape ? 0.3 : 0.12), clamp(24 * k, 3, 14));
     /** An arch `span` wide (scene units), centred on the origin and spanning along x: two pillars, a curved arch, a beam and a name board. */
     const makeArch = (span, text) => {
       const grp = new THREE.Group();
@@ -443,17 +504,17 @@ export default function LandScene({ sideFt, areas = [], free = { x0: 0, x1: 1, z
     const pil = new THREE.BoxGeometry(wallT * 2, wallH * 1.35, wallT * 2);
     const zebraHalf = gate * 0.6;
     ['S', 'E', 'N', 'W'].forEach(side => {
-      const g = new THREE.Group(); g.rotation.y = ROT[side]; scene.add(g);
+      const g = new THREE.Group(); const { L, rot, x: gx, z: gz } = frame[side]; g.rotation.y = rot; g.position.set(gx, 0, gz); scene.add(g);
       const add = m => { g.add(m); return m; };
       const isGate = side === gateSide;
       const segs = isGate
-        ? [[-(S / 2 + gate / 2) / 2 - gate / 4, S / 2 - gate / 2 + wallT / 2], [(S / 2 + gate / 2) / 2 + gate / 4, S / 2 - gate / 2 + wallT / 2]]
-        : [[0, S + wallT]];
+        ? [[-(L / 2 + gate / 2) / 2, L / 2 - gate / 2 + wallT / 2], [(L / 2 + gate / 2) / 2, L / 2 - gate / 2 + wallT / 2]]
+        : [[0, L + wallT]];
       segs.forEach(([x, w]) => {
         const m = add(new THREE.Mesh(new THREE.BoxGeometry(w, wallH, wallT), wallMat)); m.position.set(x, wallH / 2, S / 2); m.castShadow = m.receiveShadow = true;
         const cap = add(new THREE.Mesh(new THREE.BoxGeometry(w + 0.1, wallH * 0.08, wallT * 1.4), capMat)); cap.position.set(x, wallH, S / 2); cap.castShadow = true;
       });
-      [-S / 2, ...(isGate ? [-gate / 2, gate / 2] : [])].forEach(x => { // a corner pillar per side (its left end) and the gate pillars
+      [-L / 2, ...(isGate ? [-gate / 2, gate / 2] : [])].forEach(x => { // a corner pillar per side (its left end) and the gate pillars
         const m = add(new THREE.Mesh(pil, capMat)); m.position.set(x, wallH * 0.675, S / 2); m.castShadow = true;
       });
       if (isGate) {
@@ -467,10 +528,31 @@ export default function LandScene({ sideFt, areas = [], free = { x0: 0, x1: 1, z
         drive.rotation.x = -Math.PI / 2; drive.position.set(0, 0.06, (S / 2 + ROAD_Z - 4) / 2); drive.receiveShadow = true;
       }
       if (!sides.has(side)) return;
-      const road = add(new THREE.Mesh(new THREE.PlaneGeometry(B, 9), asphalt));
-      road.rotation.x = -Math.PI / 2; road.position.set(0, 0.05, ROAD_Z); road.receiveShadow = true;
-      for (let x = -B / 2 + 2; x < B / 2 - 2; x += 6) {
-        if (Math.abs(x + 1.5) > ROAD_Z - 6 && Math.abs(x + 1.5) < ROAD_Z + 6) continue; // where a road on the next side crosses
+      if (shape) { // the road follows the side's own direction, cut off at the terrain's edge
+        const [i0, i1] = roadEnds(side, ROAD_Z - 4.5), [o0, o1] = roadEnds(side, ROAD_Z + 4.5);
+        let poly = [[i0, ROAD_Z - 4.5], [i1, ROAD_Z - 4.5], [o1, ROAD_Z + 4.5], [o0, ROAD_Z + 4.5]].map(([x, z]) => toWorld(side, x, z));
+        [[0, 1], [0, -1], [1, 1], [1, -1]].forEach(([ax, sg]) => { // keep what is within ±B/2 on each axis
+          const over = q => q[ax] * sg - B / 2;
+          poly = poly.flatMap((q, i) => {
+            const n = poly[(i + 1) % poly.length], a = over(q), b = over(n), t = a / (a - b);
+            return [...(a <= 0 ? [q] : []), ...((a < 0 && b > 0) || (a > 0 && b < 0) ? [[q[0] + (n[0] - q[0]) * t, q[1] + (n[1] - q[1]) * t]] : [])];
+          });
+        });
+        if (poly.length > 2) {
+          const road = new THREE.Mesh(polyGeo(poly, (x, z) => { const [lx, lz] = toLocal(side, x, z); return [lx / B, (lz - ROAD_Z) / 9 + 0.5]; }), asphalt);
+          road.rotation.x = -Math.PI / 2; road.position.y = 0.05; road.receiveShadow = true; scene.add(road);
+        }
+      } else {
+        const road = add(new THREE.Mesh(new THREE.PlaneGeometry(B, 9), asphalt));
+        road.rotation.x = -Math.PI / 2; road.position.set(0, 0.05, ROAD_Z); road.receiveShadow = true;
+      }
+      const reach = shape ? B : B / 2; // a slanted road can run on further than the terrain is wide
+      const [d0, d1] = roadEnds(side, ROAD_Z);
+      for (let x = -reach + 2; x < reach - 2; x += 6) {
+        if (shape) {
+          const [wx, wz] = toWorld(side, x + 1.5, ROAD_Z);
+          if (x < d0 || x + 3 > d1 || Math.max(Math.abs(wx), Math.abs(wz)) > B / 2 - 2 || [...sides].some(o => o !== side && nearRoad(o, wx, wz, 6))) continue;
+        } else if (Math.abs(x + 1.5) > ROAD_Z - 6 && Math.abs(x + 1.5) < ROAD_Z + 6) continue; // where a road on the next side crosses
         if (isGate && Math.abs(x + 1.5) < zebraHalf + 2) continue;
         const d = add(new THREE.Mesh(new THREE.PlaneGeometry(3, 0.35), dashMat)); d.rotation.x = -Math.PI / 2; d.position.set(x + 1.5, 0.08, ROAD_Z);
       }
@@ -490,16 +572,17 @@ export default function LandScene({ sideFt, areas = [], free = { x0: 0, x1: 1, z
       const x = -S / 2 + r() * S, z = -S / 2 + r() * S;
       if (!freeBox) break;
       const m = treeH * 0.6;
-      if (x < freeBox.x0 + m || x > freeBox.x1 - m || z < freeBox.z0 + m || z > freeBox.z1 - m) continue;
-      if (x > S / 2 - treeH * 0.5 || z < -S / 2 + treeH * 0.5 || z > S / 2 - treeH * 0.8) continue;
+      if (shape) { if (!freeLand || !inLand(x, z, m, freeLand)) continue; }
+      else if (x < freeBox.x0 + m || x > freeBox.x1 - m || z < freeBox.z0 + m || z > freeBox.z1 - m) continue;
+      if (!shape && (x > S / 2 - treeH * 0.5 || z < -S / 2 + treeH * 0.5 || z > S / 2 - treeH * 0.8)) continue;
       const [gx, gz] = toLocal(gateSide, x, z);
       if (Math.abs(gx) < gate && gz > S / 2 - 12) continue; // keep the way in from the gate clear
       spots.push({ x, z, h: treeH });
     }
     for (let i = 0; i < 400 && spots.length < inside + 34; i++) {
       const x = -B / 2 + 4 + r() * (B - 8), z = -B / 2 + 4 + r() * (B - 8);
-      const insidePlot = Math.abs(x) < S / 2 + 6 && Math.abs(z) < S / 2 + 6;
-      const onRoad = [...sides].some(sd => Math.abs(toLocal(sd, x, z)[1] - ROAD_Z) < 7);
+      const insidePlot = shape ? inLand(x, z, -6) : Math.abs(x) < S / 2 + 6 && Math.abs(z) < S / 2 + 6;
+      const onRoad = [...sides].some(sd => nearRoad(sd, x, z, 7));
       if (insidePlot || onRoad) continue;
       spots.push({ x, z, h: clamp(treeH, 4, 9) });
     }
@@ -507,7 +590,10 @@ export default function LandScene({ sideFt, areas = [], free = { x0: 0, x1: 1, z
 
     // Edge-length labels and a north marker
     const dim = `${Math.round(sideFt).toLocaleString('en-IN')} ft`;
-    [[0, wallH + 1, -S / 2 - 5], [-S / 2 - 5, wallH + 1, 0]].forEach(p => { const l = label(dim); l.position.set(...p); scene.add(l); });
+    if (shape) shape.edges.forEach(e => { // every side's own length, clear of the gate
+      const [x, z] = toWorld(e.key, e.key === gateSide ? -frame[e.key].L * 0.3 : 0, S / 2 + 5), l = label(e.label); l.position.set(x, wallH + 1, z); scene.add(l);
+    });
+    else [[0, wallH + 1, -S / 2 - 5], [-S / 2 - 5, wallH + 1, 0]].forEach(p => { const l = label(dim); l.position.set(...p); scene.add(l); });
 
     // Camera and controls
     const camera = new THREE.PerspectiveCamera(38, 1, 1, 30000);
@@ -559,7 +645,7 @@ export default function LandScene({ sideFt, areas = [], free = { x0: 0, x1: 1, z
       // free the graphics context now: browsers allow only a few at a time, and redrawing makes a new one each time
       renderer.dispose(); renderer.forceContextLoss(); renderer.domElement.remove();
     };
-  }, [sideFt, JSON.stringify(areas), JSON.stringify(free), JSON.stringify(plan), roadSides.join(), entrance, JSON.stringify(features)]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sideFt, JSON.stringify(areas), JSON.stringify(free), JSON.stringify(plan), roadSides.join(), entrance, JSON.stringify(features), JSON.stringify(shape)]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { if (resetKey) api.current?.reset(); }, [resetKey]);
 

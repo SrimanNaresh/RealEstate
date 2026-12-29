@@ -21,6 +21,7 @@ import plotRoutes, { releaseExpiredHolds } from './routes/plots.js';
 import crmRoutes from './routes/crm.js';
 import bookingRoutes from './routes/bookings.js';
 import financeRoutes from './routes/finance.js';
+import salesRoutes from './routes/sales.js';
 import reportRoutes from './routes/reports.js';
 import fileRoutes, { filePublic } from './routes/files.js';
 
@@ -43,7 +44,7 @@ api.use(publicRouter);
 api.use(filePublic); // signature-authorised file transfer
 api.use(authenticate, tenantContext);
 api.use(adminRouter);
-for (const r of [tenantRoutes, subscriptionRoutes, userRoutes, peopleRoutes, projectRoutes, plotRoutes, crmRoutes, bookingRoutes, financeRoutes, reportRoutes, fileRoutes]) api.use(r);
+for (const r of [tenantRoutes, subscriptionRoutes, userRoutes, peopleRoutes, projectRoutes, plotRoutes, crmRoutes, bookingRoutes, financeRoutes, salesRoutes, reportRoutes, fileRoutes]) api.use(r);
 api.use((_req, _res, next) => next(new ApiError(404, 'NOT_FOUND', 'Endpoint not found')));
 app.use('/api/v1', api);
 

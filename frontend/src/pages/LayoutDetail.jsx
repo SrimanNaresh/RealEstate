@@ -5,6 +5,7 @@ import { useAuth } from '../lib/auth.jsx';
 import DataTable from '../components/DataTable.jsx';
 import DocumentsPanel from '../components/DocumentsPanel.jsx';
 import PlotMap, { Legend } from '../components/PlotMap.jsx';
+import { LayoutLand } from '../components/Land3D.jsx';
 import { LayoutAreaCard } from '../components/AreaCapacity.jsx';
 import { Badge, ConfirmModal, DL, ErrorBox, Field, Kpi, Loading, Modal, PageHead, SimpleTable, Spinner, Tabs, useAsync, useToast } from '../components/ui.jsx';
 import { PLOT_STATUS, date, dateTime, label, money0, number } from '../lib/format.js';
@@ -43,9 +44,11 @@ export default function LayoutDetail() {
       <LayoutAreaCard area={l.area} />
       <Tabs value={tab} onChange={setTab} tabs={[
         { key: 'map', label: 'Plot map' }, draft && can('layouts.edit') && { key: 'mapping', label: `Map boundaries (v${draft.version_no})` },
-        { key: 'plots', label: 'Plots', count: total }, { key: 'versions', label: 'Versions', count: l.versions.length }, { key: 'info', label: 'Details' }, { key: 'documents', label: 'Documents' },
+        { key: 'land', label: 'Land' }, { key: 'plots', label: 'Plots', count: total }, { key: 'versions', label: 'Versions', count: l.versions.length }, { key: 'info', label: 'Details' }, { key: 'documents', label: 'Documents' },
       ]} />
       {tab === 'map' && <MapView layout={l} />}
+      {/* until a plan is uploaded there is no plot map: show the land to plan on instead */}
+      {(tab === 'land' || (tab === 'map' && !l.versions.length)) && <div className={tab === 'map' ? 'mt' : ''}><LayoutLand projectId={l.project_id} layoutId={id} /></div>}
       {tab === 'mapping' && draft && <MappingEditor layout={l} version={draft} onSaved={bump} />}
       {tab === 'plots' && <LayoutPlots layout={l} onChange={bump} />}
       {tab === 'versions' && (
@@ -95,7 +98,7 @@ function MapView({ layout }) {
       <div className="card card-pad">
         {!plot ? <div className="muted">Tap a plot on the map to see details and act on it.</div> : (
           <div className="stack">
-            <div className="row"><h2>Plot {plot.site_number}</h2><Badge value={plot.status} /></div>
+            <div className="row"><h2>Plot {plot.plot_label}</h2><Badge value={plot.sale_status || plot.status} /></div>
             <DL items={[['Area', `${number(plot.area_sqft)} sq.ft`], ['Size', plot.length_ft ? `${number(plot.length_ft)} × ${number(plot.width_ft)} ft` : null], ['Facing', label(plot.facing)],
               ['Road', plot.road_width_ft ? `${number(plot.road_width_ft)} ft` : null], ['Type', label(plot.plot_type)], ['Rate', `${money0(plot.special_rate || plot.standard_rate)}/sq.ft`],
               ['Value', money0((plot.special_rate || plot.standard_rate) * plot.area_sqft)], plot.customer_name && ['Customer', plot.customer_name], plot.hold_expiry && ['Hold until', dateTime(plot.hold_expiry)]]} />
@@ -243,7 +246,7 @@ function MappingEditor({ layout, version, onSaved }) {
   };
   const ver = { ...data.version };
   const mappedCount = Object.keys(maps).length;
-  const filtered = plots.filter(p => !q || p.site_number.toLowerCase().includes(q.toLowerCase()));
+  const filtered = plots.filter(p => !q || p.plot_label.toLowerCase().includes(q.toLowerCase()));
   const preview = draft.length ? (mode === 'rect' && hover ? [[draft[0][0], draft[0][1]], [hover[0], draft[0][1]], [hover[0], hover[1]], [draft[0][0], hover[1]]] : hover ? [...draft, hover] : draft) : null;
   return (
     <div className="grid" style={{ gridTemplateColumns: 'minmax(0,1fr) 260px' }}>
@@ -263,7 +266,7 @@ function MappingEditor({ layout, version, onSaved }) {
             {selKey && maps[selKey] && <button className="btn sm danger" onClick={() => { setMaps(m => { const n = { ...m }; delete n[selKey]; return n; }); setDirty(true); }}>Remove boundary</button>}
           </span>
         </PlotMap>
-        <p className="small muted">{mode === 'rect' ? 'Click two opposite corners of the plot.' : 'Click each corner; click the first point (or "Close shape") to finish.'} Selected plot: <strong>{plots.find(p => p.id.toLowerCase() === selKey)?.site_number || 'none'}</strong></p>
+        <p className="small muted">{mode === 'rect' ? 'Click two opposite corners of the plot.' : 'Click each corner; click the first point (or "Close shape") to finish.'} Selected plot: <strong>{plots.find(p => p.id.toLowerCase() === selKey)?.plot_label || 'none'}</strong></p>
       </div>
       <div className="card">
         <div className="card-head"><strong>{mappedCount}/{plots.length} mapped</strong><span className="actions"><button className="btn primary sm" disabled={!dirty || busy} onClick={save}>{busy ? <Spinner /> : 'Save'}</button></span></div>
@@ -273,7 +276,7 @@ function MappingEditor({ layout, version, onSaved }) {
             const k = p.id.toLowerCase();
             return (
               <div key={p.id} className={`plot-item ${k === selKey ? 'sel' : ''}`} onClick={() => { setSel(p.id); setDraft([]); }}>
-                <strong style={{ width: 50 }}>{p.site_number}</strong><span className="small muted" style={{ flex: 1 }}>{number(p.area_sqft)} sq.ft</span>
+                <strong style={{ width: 60 }}>{p.plot_label}</strong><span className="small muted" style={{ flex: 1 }}>{number(p.area_sqft)} sq.ft</span>
                 {maps[k] ? <span className="badge green">✓</span> : <span className="badge amber">—</span>}
               </div>
             );
@@ -302,10 +305,10 @@ function LayoutPlots({ layout, onChange }) {
       <DataTable path="/plots" params={{ layout_id: layout.id }} reloadKey={key} onRow={r => nav(`/plots/${r.id}`)} exportName="plots"
         filters={[{ name: 'status', type: 'select', label: 'Status', options: PLOT_STATUS.map(s => ({ value: s, label: label(s) })) }]}
         columns={[
-          { header: 'Plot', key: 'site_number', sort: 'site' }, { header: 'Size (ft)', render: r => r.length_ft ? `${number(r.length_ft)} × ${number(r.width_ft)}` : (r.dimensions_text || '-') },
+          { header: 'Plot', key: 'plot_label', sort: 'site' }, { header: 'Size (ft)', render: r => r.length_ft ? `${number(r.length_ft)} × ${number(r.width_ft)}` : (r.dimensions_text || '-') },
           { header: 'Area (sq.ft)', num: true, sort: 'area', render: r => number(r.area_sqft) }, { header: 'Facing', render: r => label(r.facing) },
           { header: 'Type', render: r => label(r.plot_type) }, { header: 'Rate', num: true, render: r => money0(r.special_rate || r.standard_rate) },
-          { header: 'Value', num: true, render: r => money0(r.plot_value) }, { header: 'Status', render: r => <Badge value={r.status} /> }, { header: 'Customer', key: 'customer_name', hideSm: true },
+          { header: 'Value', num: true, render: r => money0(r.plot_value) }, { header: 'Status', render: r => <Badge value={r.sale_status || r.status} /> }, { header: 'Customer', key: 'customer_name', hideSm: true },
         ]} />
       {imp && <ImportModal layout={layout} onClose={() => setImp(false)} onDone={() => { setKey(k => k + 1); onChange(); }} />}
     </>

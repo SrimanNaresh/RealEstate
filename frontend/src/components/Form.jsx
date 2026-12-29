@@ -78,6 +78,7 @@ export function FormFields({ fields, values, setValues, errors = {}, columns = 2
     <div className={columns === 4 ? 'form-grid cols-4' : columns === 1 ? 'form-grid cols-1' : 'form-grid'}>
       {fields.filter(f => !f.show || f.show(values)).map(f => {
         const v = values[f.name];
+        const required = typeof f.required === 'function' ? f.required(values) : !!f.required;
         if (f.type === 'heading') return <div key={f.name} className="form-section full">{f.label}{f.hint && <span className="small muted"> · {f.hint}</span>}</div>;
         let input;
         switch (f.type) {
@@ -92,11 +93,11 @@ export function FormFields({ fields, values, setValues, errors = {}, columns = 2
           case 'checkbox': input = <label className="check"><input type="checkbox" checked={!!v} onChange={e => set(f.name, e.target.checked)} /> {f.checkLabel || ''}</label>; break;
           case 'date': input = <input type="date" className="input" value={dateOnly(v)} onChange={e => set(f.name, e.target.value || null)} />; break;
           case 'datetime': input = <input type="datetime-local" className="input" value={toLocalInput(v)} onChange={e => set(f.name, fromLocalInput(e.target.value))} />; break;
-          case 'number': input = <input type="number" inputMode="decimal" className="input" value={v ?? ''} min={f.min ?? 0} step={f.step || 'any'} onChange={e => set(f.name, e.target.value === '' ? null : Number(e.target.value))} placeholder={f.placeholder} />; break;
+          case 'number': input = <input type="number" inputMode="decimal" className="input" value={v ?? ''} min={f.min ?? 0} max={f.max} step={f.step || 'any'} onChange={e => set(f.name, e.target.value === '' ? null : Number(e.target.value))} placeholder={f.placeholder} />; break;
           case 'custom': input = f.render(v, val => set(f.name, val), values, setValues); break;
           default: input = <input type={f.type || 'text'} className="input" value={v ?? ''} onChange={e => set(f.name, e.target.value)} placeholder={f.placeholder} maxLength={f.max} autoComplete="off" />;
         }
-        return <Field key={f.name} label={f.label} required={f.required} hint={f.hint} error={errors[f.name]} full={(columns !== 4 && f.full) || f.type === 'textarea' || f.wide} span2={columns === 4 && f.full && f.type !== 'textarea'}>{input}</Field>;
+        return <Field key={f.name} label={f.label} required={required} hint={f.hint} error={errors[f.name]} full={(columns !== 4 && f.full) || f.type === 'textarea' || f.wide} span2={columns === 4 && f.full && f.type !== 'textarea'}>{input}</Field>;
       })}
     </div>
   );
@@ -116,7 +117,7 @@ function useSchemaForm(fields, initial, onSubmit, onDone, onMissing) {
   const errs = useMemo(() => fieldErrors(error), [error]);
   const submit = async (e, after = onDone) => {
     e?.preventDefault();
-    const missing = fields.filter(f => f.required && (!f.show || f.show(values)) && (values[f.name] === undefined || values[f.name] === null || values[f.name] === ''));
+    const missing = fields.filter(f => (typeof f.required === 'function' ? f.required(values) : !!f.required) && (!f.show || f.show(values)) && (values[f.name] === undefined || values[f.name] === null || values[f.name] === ''));
     if (missing.length) {
       onMissing?.(missing.map(m => m.name));
       setError({ message: `Please fill: ${missing.map(m => m.label).join(', ')}` });

@@ -21,7 +21,7 @@ function InterestsEditor({ value = [], onChange }) {
             <option value="">Project…</option>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></div>
           <div style={{ flex: 2, minWidth: 140 }}><EntitySelect path={it.project_id ? '/layouts' : null} params={{ project_id: it.project_id }} value={it.layout_id} onChange={v => set(i, { layout_id: v, plot_id: null })} placeholder="Any layout" /></div>
           <div style={{ flex: 1, minWidth: 110 }}><EntitySelect path={it.layout_id ? '/plots' : null} params={{ layout_id: it.layout_id }} value={it.plot_id} onChange={v => set(i, { plot_id: v })} placeholder="Any plot"
-            labelOf={p => `${p.site_number} · ${number(p.area_sqft)} sq.ft · ${label(p.status)}`} filter={p => ['AVAILABLE', 'UNDER_FOLLOWUP', 'HOLD'].includes(p.status) || p.id === it.plot_id} /></div>
+            labelOf={p => `${p.plot_label} · ${number(p.area_sqft)} sq.ft · ${label(p.status)}`} filter={p => ['AVAILABLE', 'UNDER_FOLLOWUP', 'HOLD'].includes(p.status) || p.id === it.plot_id} /></div>
           <button type="button" className="btn ghost icon" onClick={() => onChange(value.filter((_, j) => j !== i))} aria-label="Remove">✕</button>
         </div>
       ))}

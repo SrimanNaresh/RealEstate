@@ -45,6 +45,14 @@ export const OUTSTANDING_SQL = `
     COALESCE((SELECT SUM(rf.amount) FROM refunds rf WHERE rf.booking_id = b.id AND rf.status = 'PAID'), 0) AS refunded
   FROM bookings b`;
 
+/** SQL: net amount received for a booking (posted receipts less paid refunds). a: alias of `bookings`. */
+export const paidSql = a => `(COALESCE((SELECT SUM(ra.allocated_amount) FROM receipt_allocations ra JOIN receipts rc ON rc.id=ra.receipt_id WHERE ra.booking_id=${a}.id AND rc.status='POSTED'),0)
+    - COALESCE((SELECT SUM(rf.amount) FROM refunds rf WHERE rf.booking_id=${a}.id AND rf.status='PAID'),0))`;
+
+/** SQL: a plot's status for display: SOLD when it is booked and its booking is fully paid, else its own status. a: alias of `plots`. */
+export const saleStatusSql = a => `CASE WHEN ${a}.status='BOOKED' AND EXISTS (SELECT 1 FROM booking_plots sbp JOIN bookings sb ON sb.id=sbp.booking_id
+    WHERE sbp.plot_id=${a}.id AND sbp.is_active=1 AND sb.status NOT IN ('CANCELLED','CANCELLATION_PENDING') AND ${paidSql('sb')} >= sb.final_amount) THEN 'SOLD' ELSE ${a}.status END`;
+
 export async function bookingBalance(runner, tenantId, bookingId) {
   const r = await runner.one(`${OUTSTANDING_SQL} WHERE b.id=@b AND b.tenant_id=@t`, { b: bookingId, t: tenantId });
   if (!r) throw notFound('Booking not found');

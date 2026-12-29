@@ -95,7 +95,7 @@ export function HoldModal({ plot, onClose, onDone, extend }) {
     } catch (e) { setErr(e); } finally { setBusy(false); }
   };
   return (
-    <Modal title={`${extend ? 'Extend hold on' : 'Hold'} plot ${plot.site_number}`} size="narrow" onClose={onClose}
+    <Modal title={`${extend ? 'Extend hold on' : 'Hold'} plot ${plot.plot_label || plot.site_number}`} size="narrow" onClose={onClose}
       footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy} onClick={go}>{busy ? <Spinner /> : extend ? 'Extend' : 'Place hold'}</button></>}>
       <ErrorBox error={err} />
       <div className="stack">
@@ -123,10 +123,11 @@ export function PlotQuickActions({ plot, layoutPublished = true, onChange }) {
       {['AVAILABLE', 'UNDER_FOLLOWUP'].includes(s) && can('plots.edit', 'bookings.create') && <button className="btn sm" onClick={() => setHold('hold')}>Hold</button>}
       {s === 'HOLD' && can('plots.approve') && <button className="btn sm" onClick={() => setHold('extend')}>Extend hold</button>}
       {s === 'HOLD' && can('plots.edit', 'bookings.create') && <button className="btn sm" onClick={() => setRelease(true)}>Release hold</button>}
+      {['AVAILABLE', 'UNDER_FOLLOWUP', 'HOLD'].includes(s) && can('bookings.create') && <Link className="btn sm primary" to={`/sell?plot_id=${plot.id}`}>Sell</Link>}
       {['AVAILABLE', 'UNDER_FOLLOWUP', 'HOLD'].includes(s) && layoutPublished && can('bookings.create') &&
-        <button className="btn sm primary" onClick={() => nav(`/bookings/new?project_id=${plot.project_id}&layout_id=${plot.layout_id}&plot_id=${plot.id}`)}>Book</button>}
+        <button className="btn sm" onClick={() => nav(`/bookings/new?project_id=${plot.project_id}&layout_id=${plot.layout_id}&plot_id=${plot.id}`)}>Book</button>}
       {hold && <HoldModal plot={plot} extend={hold === 'extend'} onClose={() => setHold(null)} onDone={() => { toast(hold === 'extend' ? 'Hold extended' : 'Plot on hold', 'success'); onChange?.(); }} />}
-      {release && <ConfirmModal title={`Release hold on ${plot.site_number}`} remarks="Reason" confirmLabel="Release" onClose={() => setRelease(false)}
+      {release && <ConfirmModal title={`Release hold on ${plot.plot_label || plot.site_number}`} remarks="Reason" confirmLabel="Release" onClose={() => setRelease(false)}
         onConfirm={async remarks => { await api.post(`/plots/${plot.id}/release-hold`, { remarks }); toast('Hold released', 'success'); onChange?.(); }} />}
     </div>
   );
@@ -153,12 +154,12 @@ export default function Plots() {
         ]}
         columns={[
           { header: 'Project / layout', render: r => <>{r.project_name}<div className="small muted">{r.layout_name}</div></> },
-          { header: 'Plot', key: 'site_number', sort: 'site' },
+          { header: 'Plot', key: 'plot_label', sort: 'site' },
           { header: 'Area (sq.ft)', num: true, sort: 'area', render: r => number(r.area_sqft) },
           { header: 'Facing', render: r => label(r.facing) },
           { header: 'Rate', num: true, render: r => money0(r.special_rate || r.standard_rate) },
           { header: 'Value', num: true, sort: 'rate', render: r => money0(r.plot_value) },
-          { header: 'Status', render: r => <>{<Badge value={r.status} />}{r.hold_expiry && <div className="small muted">until {dateTime(r.hold_expiry)}</div>}</> },
+          { header: 'Status', render: r => <>{<Badge value={r.sale_status || r.status} />}{r.hold_expiry && <div className="small muted">until {dateTime(r.hold_expiry)}</div>}</> },
           { header: 'Customer', hideSm: true, render: r => r.customer_name ? <>{r.customer_name}<div className="small muted">{r.booking_number}</div></> : '-' },
         ]} />
     </>
@@ -178,7 +179,7 @@ function SaveAllModal({ all, onClose, onConfirm }) {
       {all.parts.length > 1 && <ul style={{ margin: '0 0 12px', paddingLeft: 18 }}>{all.parts.map(x => <li key={x.label}>{x.label}: {x.plots.length ? <><strong>{x.plots.length}</strong> plots, {x.plots[0].site_number} to {x.plots.at(-1).site_number}</> : 'no new plots'}</li>)}</ul>}
       {rs.length > 0 && <div className="alert warn"><strong>{rs.length === 1 ? 'This saved plot changes size:' : `These ${rs.length} saved plots change size:`}</strong>
         {rs.slice(0, 8).map(p => <div key={p.id}>Plot {p.site_number}: {ft(p.from.w)} × {ft(p.from.d)} ft → {ft(p.width_ft)} × {ft(p.length_ft)} ft</div>)}{rs.length > 8 && <div>and {rs.length - 8} more</div>}</div>}
-      <p>{nos.length > 0 && <>Plots {nos[0]} to {nos[nos.length - 1]}, all Available at {money(rate)} per sq.ft. </>}{all.kept ? `The ${all.kept} plot${all.kept === 1 ? '' : 's'} already saved ${all.moved ? `keep${all.kept === 1 ? 's its' : ' their'} number and size, and move on the plan to make room for the walkway` : `stay${all.kept === 1 ? 's' : ''} as ${all.kept === 1 ? 'it is' : 'they are'}`}. ` : ''}{number(Math.round(all.openSqft))} sq.ft stays open.{all.walkSqft > 0 && ` The internal walkway takes ${number(Math.round(all.walkSqft))} sq.ft and is saved with the plots.`}</p>
+      <p>{nos.length > 0 && <>{all.parts.length > 1 ? 'Numbered from 1 in each layout' : `Plots ${nos[0]} to ${nos[nos.length - 1]}`}, all Available at {money(rate)} per sq.ft. </>}{all.kept ? `The ${all.kept} plot${all.kept === 1 ? '' : 's'} already saved ${all.moved ? `keep${all.kept === 1 ? 's its' : ' their'} number and size, and move on the plan to make room for the walkway` : `stay${all.kept === 1 ? 's' : ''} as ${all.kept === 1 ? 'it is' : 'they are'}`}. ` : ''}{number(Math.round(all.openSqft))} sq.ft stays open.{all.walkSqft > 0 && ` The internal walkway takes ${number(Math.round(all.walkSqft))} sq.ft and is saved with the plots.`}</p>
       <p className="small muted" style={{ marginBottom: 0 }}>{all.walkSqft > 0 ? '' : 'No internal roads or walkway are included, so plots in the middle rows have no road access. '}Special rate and remarks on the form are not copied.</p>
     </ConfirmModal>
   );
@@ -186,10 +187,11 @@ function SaveAllModal({ all, onClose, onConfirm }) {
 
 // Add plot: length × breadth is used for every ticked layout, the number is the next free one; the rest can be set on the plot's edit page
 const ADD_LEFT_OUT = ['area_unit', 'cents', 'cent_size', 'site_number', 'road_width_ft', 'adjacent_plots', 'is_irregular', 'area_sqft', 'plot_type', 'remarks']; // area: length × breadth, worked out on save; type: Regular (Corner set on the edit page)
+const ADD_BLANK = { plot_type: 'REGULAR', area_unit: 'SQFT', plot_selection: 'auto' }; // the form before anything is entered
 // Plot selection and No. of plots come right after Layout: Auto splits each layout ticked into that many equal plots, Manual uses the length and breadth entered
 const manual = v => v.plot_selection === 'manual';
 const countField = { name: 'plots_count', label: 'No. of plots', type: 'number', min: 1, step: 1, placeholder: 'e.g. 10',
-  hint: 'Plots in each layout ticked. Auto: split into this many equal plots. Manual: this many more of the length and breadth, beside the plots already saved (blank: one)' };
+  hint: 'Plots in each layout ticked. Auto: split into this many equal plots. Manual: this many more of the length and breadth, beside the plots already saved (blank: one). If those leave no room, they take this size too and count in the number' };
 const selectField = { name: 'plot_selection', label: 'Plot selection', type: 'select', required: true,
   options: [{ value: 'auto', label: 'Auto (equal plots by area)' }, { value: 'manual', label: 'Manual (enter length and breadth)' }],
   hint: 'Auto: the plot size is worked out from the layout area. What is left stays open space' };
@@ -199,7 +201,8 @@ const plotAddFields = plotFields.filter(f => !ADD_LEFT_OUT.includes(f.name)).fla
     : f.name === 'length_ft' ? { ...f, required: true, min: MIN_SIDE_FT, placeholder: 'e.g. 40', hint: 'Depth, from the road to the back of the plot', show: v => manual(v) && !v.is_irregular }
     : f.name === 'width_ft' ? { ...f, label: 'Breadth (ft)', required: true, min: MIN_SIDE_FT, placeholder: 'e.g. 30', hint: 'Frontage, along the road. Used in every layout ticked', show: v => manual(v) && !v.is_irregular }
     : f.name === 'layout_part' ? { ...f, required: true, hint: 'Tick more than one to use the same plot size in all of them. Plot numbers are given on save.',
-      render: (v, set, values, setValues) => <LayoutPartsSelect layoutId={values.layout_id} values={values} onChange={nos => setValues(st => ({ ...st, layout_parts: nos, layout_parts_of: values.layout_id, layout_part: nos[0] ?? null, site_number: null }))} /> } : f));
+      render: (v, set, values, setValues) => <LayoutPartsSelect layoutId={values.layout_id} values={values} onChange={nos => setValues(st => ({ ...(st.layout_parts_of === values.layout_id && st.layout_parts?.some(n => !nos.includes(n)) ? { ...ADD_BLANK, layout_id: st.layout_id, saved_n: st.saved_n } : st), // a layout unticked: start again
+        layout_parts: nos, layout_parts_of: values.layout_id, layout_part: nos[0] ?? null, site_number: null }))} /> } : f));
 
 /** /plots/new — optional ?layout_id= preselects the layout and returns to that layout's Plots tab. */
 export function PlotNew() {
@@ -222,7 +225,7 @@ export function PlotNew() {
     <>
       <PageHead crumb={layoutId ? <Link to={back}>Layout</Link> : <Link to="/plots">Plots</Link>} title="Add plot"
         sub="Choose the layouts and the no. of plots: Auto splits each layout into that many equal plots, Manual uses the length and breadth you enter." />
-      <FormPage fields={plotAddFields} initial={{ plot_type: 'REGULAR', area_unit: 'SQFT', plot_selection: 'auto', ...(startLayout ? { layout_id: startLayout } : {}) }}
+      <FormPage fields={plotAddFields} initial={{ ...ADD_BLANK, ...(startLayout ? { layout_id: startLayout } : {}) }}
         submitLabel="Save plot" addAnotherLabel="Save & add another" onCancel={() => nav(back)} summary={v => <PlotFormCheck values={v} quiet />}
         side={(v, set) => <PlotPlan values={v} setValues={set} refreshKey={saved} onSaveAll={setAll} planRef={planRef} compact />}
         // add another: keep the layouts ticked, the selection, facing and rate, so the plan shows the plots just saved
@@ -243,9 +246,11 @@ export function PlotNew() {
             if (how === 'manual' && !(Number(v.length_ft) > 0 && Number(v.width_ft) > 0)) throw { message: 'Enter the length and breadth.' };
             if (!set?.count) throw { message: how === 'manual' ? 'No plot of this length and breadth fits in the free area left. Try a smaller size or fewer plots.' : 'Nothing new to save: the layouts ticked already have that many plots.' };
             const one = set.payload();
+            // saved plots change size: ask first (No: back to the form as it was)
+            if (one.resize.length) await new Promise((yes, no) => { setAll({ ...one, yes, no }); });
             const out = await api.post(`/layouts/${one.layout.id}/planned-plots`, one.body);
             const nos = one.parts.flatMap(x => x.plots.map(p => p.site_number));
-            toast(`${nos.length || out.created} plot${(nos.length || out.created) === 1 ? '' : 's'} added${nos.length ? ` (${nos[0]} to ${nos.at(-1)})` : ''}`, 'success');
+            toast(`${nos.length || out.created} plot${(nos.length || out.created) === 1 ? '' : 's'} added${nos.length ? ` (${one.parts.filter(x => x.plots.length).map(x => `${one.parts.length > 1 ? `${x.label}: ` : ''}${x.plots[0].site_number} to ${x.plots.at(-1).site_number}`).join(', ')})` : ''}`, 'success');
             setSaved(n => n + 1);
             if (!again) nav(`/layouts/${one.layout.id}?tab=plots`, { replace: true });
             return;
@@ -257,7 +262,8 @@ export function PlotNew() {
           setSaved(n => n + 1);
           if (!again) nav(layoutId ? back : `/plots/${p.id}`, { replace: true });
         }} />
-      {all && <SaveAllModal all={all} onClose={() => setAll(null)} onConfirm={async () => {
+      {all && <SaveAllModal all={all} onClose={() => { all.no?.(null); setAll(null); }} onConfirm={async () => {
+        if (all.yes) { all.yes(); setAll(null); return; } // asked by Save plot, which saves it
         const out = await api.post(`/layouts/${all.layout.id}/planned-plots`, all.body);
         toast([out.created && `${out.created} plots added to ${all.layout.name}`, out.resized && `${out.resized} saved plot${out.resized === 1 ? '' : 's'} resized`].filter(Boolean).join(' · ') || 'Internal walkway saved', 'success');
         nav(`/layouts/${all.layout.id}?tab=plots`);
@@ -280,7 +286,7 @@ export function PlotDetail() {
   const histRows = hist.data ? (Array.isArray(hist.data) ? hist.data : hist.data.status_history || hist.data.data || []) : [];
   return (
     <>
-      <PageHead crumb={<><Link to="/plots">Plots</Link> / <Link to={`/layouts/${p.layout_id}`}>{p.project_name} · {p.layout_name}</Link></>} title={`Plot ${p.site_number}`} sub={<Badge value={p.status} />}>
+      <PageHead crumb={<><Link to="/plots">Plots</Link> / <Link to={`/layouts/${p.layout_id}`}>{p.project_name} · {p.layout_name}</Link></>} title={`Plot ${p.plot_label}`} sub={<Badge value={p.sale_status || p.status} />}>
         {!readOnly && can('plots.edit') && !['BOOKED', 'REGISTERED'].includes(p.status) && <Link className="btn" to={`/plots/${id}/edit`}>Edit</Link>}
       </PageHead>
       <div className="card card-pad mb"><PlotQuickActions plot={p} onChange={reload} /></div>
@@ -339,10 +345,10 @@ export function PlotEdit() {
   if (loading && !p) return <Loading />;
   if (error) return <ErrorBox error={error} />;
   const back = `/plots/${id}`;
-  if (['BOOKED', 'REGISTERED'].includes(p.status)) return <ErrorBox error={{ message: `Plot ${p.site_number} is ${p.status.toLowerCase()} and can no longer be edited.` }} />;
+  if (['BOOKED', 'REGISTERED'].includes(p.status)) return <ErrorBox error={{ message: `Plot ${p.plot_label} is ${p.status.toLowerCase()} and can no longer be edited.` }} />;
   return (
     <>
-      <PageHead crumb={<><Link to="/plots">Plots</Link> / <Link to={back}>Plot {p.site_number}</Link></>} title={`Edit plot ${p.site_number}`} sub={`${p.project_name} · ${p.layout_name}`} />
+      <PageHead crumb={<><Link to="/plots">Plots</Link> / <Link to={back}>Plot {p.plot_label}</Link></>} title={`Edit plot ${p.plot_label}`} sub={`${p.project_name} · ${p.layout_name}`} />
       <FormPage fields={plotEditFields} initial={{ ...p, area_unit: p.area_unit || 'SQFT', cents: p.area_unit === 'CENT' ? Math.round((Number(p.area_sqft) / SQFT_PER_CENT) * 10000) / 10000 : null }} submitLabel="Save changes" onCancel={() => nav(back)} summary={(v, set) => <><PlotFormCheck values={v} plotId={id} originalArea={p.area_sqft} /><PlotPlan values={v} setValues={set} plotId={id} /></>}
         onSubmit={async v => { await api.put(`/plots/${id}`, { ...v, layout_id: p.layout_id }); toast('Saved', 'success'); nav(back, { replace: true }); }} />
     </>

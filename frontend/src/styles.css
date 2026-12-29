@@ -97,6 +97,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .field .req { color: var(--red); }
 .field .hint { font-size: 12px; color: var(--faint); }
 .field .err { font-size: 12px; color: var(--red); }
+/* road-side buttons as a form field: as tall as the inputs beside them, so the hints line up */
+.form-grid .field > .land3d-seg .btn.sm { height: 36px; flex: 1; }
 .input, select.input, textarea.input { height: 36px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface); width: 100%; min-width: 0; }
 textarea.input { height: auto; min-height: 76px; padding: 8px 10px; resize: vertical; }
 .input:focus { outline: 2px solid color-mix(in srgb, var(--brand-2) 35%, transparent); border-color: var(--brand-2); }
@@ -110,8 +112,18 @@ textarea.input { height: auto; min-height: 76px; padding: 8px 10px; resize: vert
 .table-wrap { overflow-x: auto; }
 table.table { width: 100%; border-collapse: collapse; }
 .table th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); background: var(--surface-2); padding: 9px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.table th.right, .table th.num { text-align: right; }
 .table th.sortable { cursor: pointer; user-select: none; }
 .table td { padding: 9px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+/* Columns as wide as their content, spread over the full width with equal gaps; numbers centred under their header. */
+.table.even { --n: var(--cols); display: grid; grid-template-columns: repeat(var(--n), auto); justify-content: space-between; column-gap: 32px; min-width: max-content; }
+.table.even thead, .table.even tbody { display: contents; }
+.table.even tr { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; padding: 0 20px; border-bottom: 1px solid var(--border); }
+.table.even thead tr { background: var(--surface-2); }
+.table.even th, .table.even td { padding-left: 0; padding-right: 0; border-bottom: 0; white-space: nowrap; }
+.table.even th.right, .table.even td.num { text-align: center; }
+.table.even .cell-name { width: max-content; max-width: 320px; white-space: normal; }
+@media (max-width: 860px) { .table.even { --n: var(--cols-sm); } }
 .table tr.clickable { cursor: pointer; }
 .table tbody tr:hover { background: var(--surface-2); }
 .table tfoot td { font-weight: 600; background: var(--surface-2); }
@@ -307,6 +319,9 @@ table.table { width: 100%; border-collapse: collapse; }
 .form-side { display: grid; grid-template-columns: minmax(260px, 320px) minmax(0, 1fr); gap: 20px; align-items: start; }
 .form-side-panel { position: sticky; top: calc(var(--topbar) + 12px); max-height: calc(100vh - var(--topbar) - 24px); overflow-y: auto; min-width: 0; }
 .form-side-panel > .alert { margin-top: 0; }
+.sell-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
+.sell-summary { position: sticky; top: calc(var(--topbar) + 12px); }
+@media (max-width: 1000px) { .sell-grid { grid-template-columns: minmax(0, 1fr); } .sell-summary { position: static; } }
 @media (max-width: 1000px) { .form-side { grid-template-columns: 1fr; } .form-side-panel { position: static; max-height: none; overflow: visible; } }
 .tab-alert { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--danger, #c0392b); margin-left: 6px; vertical-align: middle; }
 .tilt3d { position: relative; perspective: 1400px; background: linear-gradient(#b9d3ea, #e3ebf2 70%, #d8e2c4); }
@@ -451,6 +466,8 @@ button.nav-group-title:hover { color: #fff; }
 .page-head-inline .sub { font-size: 13px; }
 /* land measured by its four sides (project form) and its drawing */
 .land-sides { display: flex; flex-direction: column; gap: 10px; }
+.land-sides-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.land-sides-head .input { width: 130px; }
 .land-sides-body { display: flex; gap: 16px; align-items: stretch; flex-wrap: wrap; }
 .land-sides-fields { flex: 1 1 560px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 14px; align-content: start; align-items: end; }
 .land-side { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -463,6 +480,14 @@ button.nav-group-title:hover { color: #fff; }
 .land-sides-result.ok { color: var(--text); background: var(--green-bg); border-color: transparent; }
 .land-sides-result.bad { background: var(--red-bg); color: var(--red); border-color: transparent; }
 @media (max-width: 700px) { .land-sides-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.land-sides-thumb { flex: 0 0 240px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: #dde8c6; }
+.land-sides-thumb { flex: 0 0 240px; position: relative; padding: 0; font: inherit; cursor: pointer; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: #dde8c6; }
+.land-sides-thumb:hover, .land-sides-thumb:focus-visible { border-color: var(--brand); }
+.land-sides-thumb-open { position: absolute; left: 0; right: 0; bottom: 0; padding: 4px 8px; font-size: 12px; font-weight: 600; color: #fff; background: rgba(28, 39, 51, .78); }
+/* the land preview over the whole page: the drawing takes what the heading and figures leave */
+.land-full { position: fixed; inset: 0; z-index: 100; padding: 14px 18px; background: var(--surface); overflow-y: auto; outline: none; }
+.land-full .land3d { height: 100%; }
+.land-full .land3d-stage { flex: 1 1 0; min-height: 320px; }
+.land-full .land3d-stage > .siteplan, .land-full .land3d-stage > .land3d-canvas { position: absolute; inset: 0; }
+.land-full .land3d-facts { grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); }
 .land-shape-canvas { background: #dde8c6; cursor: default; }
 .land-shape-svg { display: block; }

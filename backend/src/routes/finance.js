@@ -16,7 +16,7 @@ import { releasePlots } from './bookings.js';
 const r = Router();
 r.use(requireTenant);
 
-const MODES = ['CASH', 'UPI', 'NEFT_RTGS', 'IMPS', 'CHEQUE', 'BANK_TRANSFER', 'OTHER'];
+export const MODES = ['CASH', 'UPI', 'NEFT_RTGS', 'IMPS', 'CHEQUE', 'BANK_TRANSFER', 'OTHER'];
 const idemKey = req => req.headers['idempotency-key']?.toString().slice(0, 100) || null;
 
 // =================== Receipts (spec 3.12 / 6.6) ===================
@@ -44,28 +44,36 @@ async function applyAllocations(tx, req, receipt, allocations) {
   }
 }
 
+/** Every mode but cash needs its reference. */
+export function checkReference(b) {
+  if (['CHEQUE', 'NEFT_RTGS', 'IMPS', 'UPI', 'BANK_TRANSFER'].includes(b.payment_mode) && !b.reference_number) throw badRequest('Reference / UTR / cheque number is required for this payment mode');
+}
+
+/** Post a receipt with its allocations inside a transaction. */
+export async function createReceipt(tx, req, b, idem = null) {
+  await ensureOwned(tx, 'customers', b.customer_id, req.tenantId, 'Customer');
+  if (b.replaces_receipt_id) {
+    const old = await ensureOwned(tx, 'receipts', b.replaces_receipt_id, req.tenantId, 'Replaced receipt');
+    if (old.status !== 'REVERSED') throw unprocessable('Only a reversed receipt can be replaced');
+  }
+  const num = await nextNumber(tx, req.tenantId, 'RECEIPT', b.receipt_date);
+  const rc = await tx.one(`INSERT INTO receipts(tenant_id,receipt_number,receipt_date,customer_id,amount,payment_mode,reference_number,bank_name,instrument_date,remarks,status,replaces_receipt_id,idempotency_key,created_by)
+    OUTPUT inserted.* VALUES (@t,@n,@d,@c,@a,@m,@ref,@bn,@id,@r,'POSTED',@rep,@k,@u)`,
+  { t: req.tenantId, n: num, d: b.receipt_date, c: b.customer_id, a: round2(b.amount), m: b.payment_mode, ref: b.reference_number, bn: b.bank_name, id: b.instrument_date, r: b.remarks, rep: b.replaces_receipt_id, k: idem, u: req.user.id });
+  await applyAllocations(tx, req, rc, b.allocations);
+  await audit(req, 'POST', 'receipt', rc.id, null, { receipt_number: num, ...b }, tx);
+  return rc;
+}
+
 r.post('/receipts', requirePerm('receipts.create'), ah(async (req, res) => {
   const b = parse(receiptSchema, req.body);
-  if (['CHEQUE', 'NEFT_RTGS', 'IMPS', 'UPI', 'BANK_TRANSFER'].includes(b.payment_mode) && !b.reference_number) throw badRequest('Reference / UTR / cheque number is required for this payment mode');
+  checkReference(b);
   const idem = idemKey(req);
   if (idem) {
     const prior = await db.one('SELECT id, receipt_number FROM receipts WHERE tenant_id=@t AND idempotency_key=@k', { t: req.tenantId, k: idem });
     if (prior) return res.json({ ...prior, idempotent_replay: true });
   }
-  const row = await withTx(async tx => {
-    await ensureOwned(tx, 'customers', b.customer_id, req.tenantId, 'Customer');
-    if (b.replaces_receipt_id) {
-      const old = await ensureOwned(tx, 'receipts', b.replaces_receipt_id, req.tenantId, 'Replaced receipt');
-      if (old.status !== 'REVERSED') throw unprocessable('Only a reversed receipt can be replaced');
-    }
-    const num = await nextNumber(tx, req.tenantId, 'RECEIPT', b.receipt_date);
-    const rc = await tx.one(`INSERT INTO receipts(tenant_id,receipt_number,receipt_date,customer_id,amount,payment_mode,reference_number,bank_name,instrument_date,remarks,status,replaces_receipt_id,idempotency_key,created_by)
-      OUTPUT inserted.* VALUES (@t,@n,@d,@c,@a,@m,@ref,@bn,@id,@r,'POSTED',@rep,@k,@u)`,
-    { t: req.tenantId, n: num, d: b.receipt_date, c: b.customer_id, a: round2(b.amount), m: b.payment_mode, ref: b.reference_number, bn: b.bank_name, id: b.instrument_date, r: b.remarks, rep: b.replaces_receipt_id, k: idem, u: req.user.id });
-    await applyAllocations(tx, req, rc, b.allocations);
-    await audit(req, 'POST', 'receipt', rc.id, null, { receipt_number: num, ...b }, tx);
-    return rc;
-  });
+  const row = await withTx(tx => createReceipt(tx, req, b, idem));
   res.status(201).json(row);
 }));
 

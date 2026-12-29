@@ -9,10 +9,11 @@ import { checkLimit } from '../middleware/tenant.js';
 import { audit } from '../utils/audit.js';
 import { paginate, sortClause, Where } from '../utils/query.js';
 import { maybeExport } from '../utils/export.js';
-import { setPlotStatus, getSetting, ensureOwned } from '../services/common.js';
+import { setPlotStatus, getSetting, ensureOwned, saleStatusSql } from '../services/common.js';
 import { round4 } from '../utils/money.js';
 import { addPlannedPlots } from '../services/plotPlan.js';
 import { SQFT_PER_UNIT, assertPlotsFitLayout, layoutArea } from '../services/area.js';
+import { isSplit, nextPlotNumber, partOf, plotLabel } from '../services/plotNumbers.js';
 
 const r = Router();
 r.use(requireTenant);
@@ -37,7 +38,7 @@ function resolveArea(b) {
   throw badRequest(b.is_irregular ? 'Irregular plots require a verified area (sq.ft)' : 'Enter length and width, or the area');
 }
 
-const LIST_SELECT = `p.*, l.name AS layout_name, l.layout_code, pr.name AS project_name,
+const LIST_SELECT = `p.*, ${saleStatusSql('p')} AS sale_status, pln.plot_label, l.name AS layout_name, l.layout_code, pr.name AS project_name,
   (SELECT TOP 1 c.name FROM booking_plots bp JOIN bookings b ON b.id=bp.booking_id JOIN customers c ON c.id=b.customer_id WHERE bp.plot_id=p.id AND bp.is_active=1) AS customer_name,
   (SELECT TOP 1 b.booking_number FROM booking_plots bp JOIN bookings b ON b.id=bp.booking_id WHERE bp.plot_id=p.id AND bp.is_active=1) AS booking_number,
   (SELECT TOP 1 h.hold_expiry FROM plot_holds h WHERE h.plot_id=p.id AND h.status='ACTIVE') AS hold_expiry,
@@ -48,15 +49,15 @@ r.get('/plots', requirePerm('plots.view'), ah(async (req, res) => {
   const w = new Where('p.tenant_id=@t', { t: req.tenantId })
     .add('p.project_id=?', q.project_id).add('p.layout_id=?', q.layout_id).add('p.status=?', q.status).add('p.facing=?', q.facing)
     .add('p.plot_type=?', q.plot_type).add('p.area_sqft >= ?', q.min_area ? Number(q.min_area) : null).add('p.area_sqft <= ?', q.max_area ? Number(q.max_area) : null)
-    .add('(p.site_number LIKE ? OR p.survey_reference LIKE ?)', q.q ? `%${q.q}%` : null);
+    .add('(p.site_number LIKE ? OR pln.plot_label LIKE ? OR p.survey_reference LIKE ?)', q.q ? `%${q.q}%` : null);
   if (q.statuses) { const list = String(q.statuses).split(',').filter(s => /^[A-Z_]+$/.test(s)); if (list.length) w.raw(`p.status IN (${list.map(s => `'${s}'`).join(',')})`); }
   const out = await paginate(db, {
-    select: LIST_SELECT, from: `FROM plots p JOIN layouts l ON l.id=p.layout_id JOIN projects pr ON pr.id=p.project_id ${w.sql}`,
+    select: LIST_SELECT, from: `FROM plots p JOIN layouts l ON l.id=p.layout_id JOIN projects pr ON pr.id=p.project_id ${plotLabel('p')} ${w.sql}`,
     params: w.params, q, all: q.all === '1',
-    order: sortClause(q, { site: 'TRY_CAST(p.site_number AS INT)', area: 'p.area_sqft', rate: 'p.standard_rate', status: 'p.status', layout: 'l.name' }, 'pr.name, l.layout_code, TRY_CAST(p.site_number AS INT), p.site_number'),
+    order: sortClause(q, { site: 'TRY_CAST(p.site_number AS INT)', area: 'p.area_sqft', rate: 'p.standard_rate', status: 'p.status', layout: 'l.name' }, 'pr.name, l.layout_code, COALESCE(p.layout_part,1), TRY_CAST(p.site_number AS INT), p.site_number'),
   });
   if (await maybeExport(req, res, { filename: 'plots', title: 'Plot inventory', rows: out.data, columns: [
-    { key: 'project_name', header: 'Project', width: 18 }, { key: 'layout_name', header: 'Layout', width: 16 }, { key: 'site_number', header: 'Site No' },
+    { key: 'project_name', header: 'Project', width: 18 }, { key: 'layout_name', header: 'Layout', width: 16 }, { key: 'plot_label', header: 'Site No' },
     { key: 'length_ft', header: 'Length' }, { key: 'width_ft', header: 'Width' }, { key: 'area_sqft', header: 'Area (sqft)' }, { key: 'facing', header: 'Facing' },
     { key: 'plot_type', header: 'Type' }, { key: 'standard_rate', header: 'Rate', money: true }, { key: 'plot_value', header: 'Value', money: true },
     { key: 'status', header: 'Status' }, { key: 'customer_name', header: 'Customer', width: 18 }] })) return;
@@ -76,6 +77,9 @@ r.get('/plots/availability', requirePerm('plots.view'), ah(async (req, res) => {
   });
 }));
 
+/** Every plot number of a layout with its part, locked until the transaction ends. */
+const layoutNumbers = (tx, layoutId) => tx.query('SELECT id, site_number, layout_part FROM plots WITH (UPDLOCK, HOLDLOCK) WHERE layout_id=@l', { l: layoutId });
+
 r.post('/plots', requirePerm('plots.create'), ah(async (req, res) => {
   const b = parse(plotSchema, req.body);
   const l = await ensureOwned(db, 'layouts', b.layout_id, req.tenantId, 'Layout');
@@ -83,13 +87,7 @@ r.post('/plots', requirePerm('plots.create'), ah(async (req, res) => {
   const area = resolveArea(b);
   const row = await withTx(async tx => {
     await assertPlotsFitLayout(tx, l.id, area);
-    if (!b.site_number) { // not entered: the lowest plot number not used in the layout (gaps first, as the plan numbers its free plots)
-      const rows = await tx.query('SELECT TRY_CAST(site_number AS INT) AS n FROM plots WITH (UPDLOCK, HOLDLOCK) WHERE layout_id=@l', { l: l.id });
-      const used = new Set((rows || []).map(x => Number(x.n)).filter(n => n > 0));
-      let n = 1;
-      while (used.has(n)) n++;
-      b.site_number = String(n);
-    }
+    if (!b.site_number) b.site_number = nextPlotNumber(await layoutNumbers(tx, l.id), partOf(b), l); // not entered: the next one free in its part
     const p = await tx.one(`INSERT INTO plots(tenant_id,project_id,layout_id,site_number,survey_reference,adjacent_plots,length_ft,width_ft,area_sqft,is_irregular,
       dimensions_text,facing,road_width_ft,plot_type,latitude,longitude,standard_rate,special_rate,status,remarks,layout_part,area_unit,created_by) OUTPUT inserted.*
       VALUES (@t,@pr,@l,@sn,@sr,@ap,@len,@wid,@area,@irr,@dt,@f,@rw,@pt,@lat,@lng,@rate,@sp,COALESCE(@s,'AVAILABLE'),@rm,@lp,@au,@u)`,
@@ -106,7 +104,7 @@ r.post('/plots', requirePerm('plots.create'), ah(async (req, res) => {
 }));
 
 r.get('/plots/:id', requirePerm('plots.view'), ah(async (req, res) => {
-  const p = await db.one(`SELECT ${LIST_SELECT} FROM plots p JOIN layouts l ON l.id=p.layout_id JOIN projects pr ON pr.id=p.project_id WHERE p.id=@id AND p.tenant_id=@t`, { id: req.params.id, t: req.tenantId });
+  const p = await db.one(`SELECT ${LIST_SELECT} FROM plots p JOIN layouts l ON l.id=p.layout_id JOIN projects pr ON pr.id=p.project_id ${plotLabel('p')} WHERE p.id=@id AND p.tenant_id=@t`, { id: req.params.id, t: req.tenantId });
   if (!p) throw notFound();
   p.active_hold = await db.one(`SELECT h.*, c.name AS customer_name, e.enquiry_number, u.name AS created_by_name FROM plot_holds h LEFT JOIN customers c ON c.id=h.customer_id
     LEFT JOIN enquiries e ON e.id=h.enquiry_id LEFT JOIN users u ON u.id=h.created_by WHERE h.plot_id=@p AND h.status='ACTIVE'`, { p: p.id });
@@ -136,6 +134,14 @@ r.put('/plots/:id', requirePerm('plots.edit'), ah(async (req, res) => {
   }
   const rateChanged = Number(before.standard_rate) !== b.standard_rate || Number(before.special_rate ?? -1) !== (b.special_rate ?? -1);
   await withTx(async tx => {
+    // moved to another part of its layout where its number is taken: it gets the next one free there
+    if (partOf({ layout_part: b.layout_part ?? before.layout_part }) !== partOf(before)) {
+      const part = partOf(b), rows = (await layoutNumbers(tx, before.layout_id)).filter(p => p.id !== before.id);
+      if (rows.some(p => partOf(p) === part && p.site_number.toLowerCase() === b.site_number.toLowerCase())) {
+        if (locked) throw unprocessable(`Plot ${b.site_number} already exists in the layout chosen, and the number cannot change while the plot is held, booked or registered`);
+        b.site_number = nextPlotNumber(rows, part, { layouts_count: 2 });
+      }
+    }
     if (area > Number(before.area_sqft)) await assertPlotsFitLayout(tx, before.layout_id, area, before.id);
     await tx.exec(`UPDATE plots SET site_number=@sn,survey_reference=@sr,adjacent_plots=@ap,length_ft=@len,width_ft=@wid,area_sqft=@area,is_irregular=@irr,dimensions_text=@dt,
       facing=@f,road_width_ft=@rw,plot_type=@pt,latitude=@lat,longitude=@lng,standard_rate=@rate,special_rate=@sp,remarks=@rm,layout_part=COALESCE(@lp,layout_part),area_unit=COALESCE(@au,area_unit),updated_at=SYSUTCDATETIME(),updated_by=@u
@@ -258,7 +264,7 @@ async function parseImport(req) {
   if (!ws) throw badRequest('Workbook has no sheets');
   const header = (ws.getRow(1).values || []).slice(1).map(h => String(h?.text ?? h ?? '').trim().toLowerCase());
   if (!header.includes('site_number')) throw badRequest('Header row must include site_number (use the template)');
-  const existing = new Set((await db.query('SELECT site_number FROM plots WHERE layout_id=@l', { l: layout.id })).map(p => p.site_number.toLowerCase()));
+  const existing = new Set((await db.query(`SELECT site_number FROM plots WHERE layout_id=@l${isSplit(layout) ? ' AND COALESCE(layout_part,1)=1' : ''}`, { l: layout.id })).map(p => p.site_number.toLowerCase()));
   const seen = new Set(); const rows = [];
   ws.eachRow((row, idx) => {
     if (idx === 1) return;
@@ -346,11 +352,11 @@ const splitSchema = z.object({
 
 /** Existing plots of a layout that may not be replaced: held, booked, registered, or used by an enquiry, visit, booking, map or document. */
 async function lockedPlots(runner, layoutId) {
-  return runner.query(`SELECT p.site_number, p.status FROM plots p WHERE p.layout_id=@l AND (p.status IN ('HOLD','BOOKED','REGISTERED')
+  return runner.query(`SELECT p.id, p.site_number, pln.plot_label, p.status FROM plots p ${plotLabel('p')} WHERE p.layout_id=@l AND (p.status IN ('HOLD','BOOKED','REGISTERED')
     OR EXISTS (SELECT 1 FROM booking_plots x WHERE x.plot_id=p.id) OR EXISTS (SELECT 1 FROM plot_holds x WHERE x.plot_id=p.id)
     OR EXISTS (SELECT 1 FROM enquiry_interests x WHERE x.plot_id=p.id) OR EXISTS (SELECT 1 FROM site_visit_plots x WHERE x.plot_id=p.id)
     OR EXISTS (SELECT 1 FROM plot_boundaries x WHERE x.plot_id=p.id) OR EXISTS (SELECT 1 FROM document_links x WHERE x.entity_type='PLOT' AND x.entity_id=p.id))
-    ORDER BY TRY_CAST(p.site_number AS INT), p.site_number`, { l: layoutId });
+    ORDER BY COALESCE(p.layout_part,1), TRY_CAST(p.site_number AS INT), p.site_number`, { l: layoutId });
 }
 
 r.get('/layouts/:id/plot-split', requirePerm('plots.view'), ah(async (req, res) => {
@@ -364,7 +370,7 @@ r.post('/layouts/:id/plot-split', requirePerm('plots.create'), ah(async (req, re
   const b = parse(splitSchema, req.body);
   const l = await ensureOwned(db, 'layouts', req.params.id, req.tenantId, 'Layout');
   const seen = new Set();
-  b.plots.forEach(p => { const k = p.site_number.toLowerCase(); if (seen.has(k)) throw badRequest(`Plot number ${p.site_number} is used twice`); seen.add(k); });
+  b.plots.forEach(p => { const k = `${p.layout_part}|${p.site_number.toLowerCase()}`; if (seen.has(k)) throw badRequest(`Plot number ${p.site_number} is used twice in the same layout`); seen.add(k); });
   const existing = await db.one('SELECT COUNT(*) AS n FROM plots WHERE layout_id=@l', { l: l.id });
   await checkLimit(req, 'plots', b.plots.length - (Number(existing.n) || 0));
   const per = SQFT_PER_UNIT[String(l.area_unit || 'SQFT').toUpperCase()] || 1;
@@ -373,7 +379,7 @@ r.post('/layouts/:id/plot-split', requirePerm('plots.create'), ah(async (req, re
   const out = await withTx(async tx => {
     const locked = await lockedPlots(tx, l.id);
     if (locked.length) {
-      throw unprocessable(`This layout already has plots that are held, booked, registered or linked to enquiries, visits or documents (${locked.slice(0, 12).map(x => x.site_number).join(', ')}${locked.length > 12 ? '…' : ''}). `
+      throw unprocessable(`This layout already has plots that are held, booked, registered or linked to enquiries, visits or documents (${locked.slice(0, 12).map(x => x.plot_label).join(', ')}${locked.length > 12 ? '…' : ''}). `
         + 'Plots cannot be split again once they are in use.');
     }
     // the old plots go, with their own history
@@ -434,8 +440,10 @@ r.post('/layouts/:id/planned-plots', requirePerm('plots.create'), ah(async (req,
   const l = await ensureOwned(db, 'layouts', req.params.id, req.tenantId, 'Layout');
   const twice = list => { const seen = new Set(); return list.find(x => { const k = String(x).toLowerCase(); if (seen.has(k)) return true; seen.add(k); return false; }); };
   const allPlots = b.parts.flatMap(x => x.plots), allResize = b.parts.flatMap(x => x.resize);
-  const dup = twice(allPlots.map(p => p.site_number));
-  if (dup !== undefined) throw badRequest(`Plot number ${dup} is used twice`);
+  for (const x of b.parts) {
+    const dup = twice(x.plots.map(p => p.site_number));
+    if (dup !== undefined) throw badRequest(`Plot number ${dup} is used twice in the same layout`);
+  }
   if (twice(b.parts.map(x => x.layout_part)) !== undefined) throw badRequest('A layout is listed twice');
   const replan = b.parts.some(x => x.replan);
   if (!allPlots.length && !allResize.length && !replan) throw badRequest('There are no plots to save');
@@ -445,7 +453,7 @@ r.post('/layouts/:id/planned-plots', requirePerm('plots.create'), ah(async (req,
   if (allPlots.length) await checkLimit(req, 'plots', allPlots.length);
   const parts = b.parts.map(x => ({ ...x, plots: x.plots.map(p => ({ ...p, area_sqft: resolveArea(p) })), resize: x.resize.map(p => ({ ...p, area_sqft: resolveArea(p) })) }));
   const done = await withTx(async tx => {
-    const locked = allResize.length ? (await lockedPlots(tx, l.id)).map(x => x.site_number) : [], res = [];
+    const locked = allResize.length ? (await lockedPlots(tx, l.id)).map(x => x.id) : [], res = [];
     for (const x of parts) res.push(await addPlannedPlots(tx, { tenantId: req.tenantId, userId: req.user.id, layout: l, part: x.layout_part, area: x.area, placed: x.placed, walk: x.walk || null, plots: x.plots, resize: x.resize, locked }));
     return res;
   });

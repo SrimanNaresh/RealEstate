@@ -2,24 +2,25 @@
 import { conflict, unprocessable } from '../utils/errors.js';
 import { round4 } from '../utils/money.js';
 import { SQFT_PER_UNIT, assertPlotsFitLayout } from './area.js';
+import { isSplit } from './plotNumbers.js';
 
 const walkSqft = part => (part?.walk?.at || []).reduce((s, q) => s + q[2] * q[3], 0);
 
 /**
  * Run inside a transaction. layout: the layouts row. plots: [{ site_number, length_ft, width_ft, area_sqft, facing, road_width_ft, standard_rate, area_unit }].
  * part: which layout of a split layout. area: { w, d } of that part inside its roads (ft); placed: { [site_number]: [x, z, w, d, facing] },
- * resize: [{ id, width_ft, length_ft, area_sqft, area_unit }] saved plots of the layout that get a new size; locked: plot numbers in use, which may not.
+ * resize: [{ id, width_ft, length_ft, area_sqft, area_unit }] saved plots of the layout that get a new size; locked: ids of plots in use, which may not.
  * walk: { ft, mode, at: [[x, z, w, d]] } the internal walkway between the plots (null: none); its land moves from the layout's saleable to its common area.
  * where every plot sits in it. Kept in layouts.plot_plan.placed, so the plots are drawn again where they were planned.
  */
 export async function addPlannedPlots(tx, { tenantId, userId, layout: l, part, area, placed, walk = null, plots, resize = [], locked = [] }) {
   const old = resize.length ? new Map((await tx.query('SELECT id, site_number, status, width_ft, length_ft, area_sqft, area_unit FROM plots WITH (UPDLOCK, HOLDLOCK) WHERE layout_id=@l', { l: l.id }))
     .map(p => [p.id.toLowerCase(), p])) : new Map();
-  const inUse = new Set(locked.map(String));
+  const inUse = new Set(locked.map(x => String(x).toLowerCase()));
   resize.forEach(p => {
     const o = old.get(p.id.toLowerCase());
     if (!o) throw conflict('A saved plot on the plan is no longer in this layout. Reload the page to see the latest plots.');
-    if (o.status !== 'AVAILABLE' || inUse.has(String(o.site_number))) throw unprocessable(`Plot ${o.site_number} is in use (held, booked, or linked to an enquiry, visit or document), so its size cannot change here. Untick the saved plots and save again.`);
+    if (o.status !== 'AVAILABLE' || inUse.has(o.id.toLowerCase())) throw unprocessable(`Plot ${o.site_number} is in use (held, booked, or linked to an enquiry, visit or document), so its size cannot change here. Untick the saved plots and save again.`);
   });
   const cur = await tx.one('SELECT plot_plan, saleable_area, common_area, area_unit FROM layouts WITH (UPDLOCK, ROWLOCK) WHERE id=@l', { l: l.id });
   let plan = {};
@@ -37,7 +38,7 @@ export async function addPlannedPlots(tx, { tenantId, userId, layout: l, part, a
     await tx.exec(`UPDATE plots SET width_ft=@w, length_ft=@d, area_sqft=@a, area_unit=@au, updated_at=SYSUTCDATETIME(), updated_by=@u WHERE id=@id AND layout_id=@l AND tenant_id=@t`,
       { w: round4(p.width_ft), d: round4(p.length_ft), a: round4(p.area_sqft), au: p.area_unit ?? 'SQFT', u: userId, id: p.id, l: l.id, t: tenantId });
   }
-  const have = await tx.query('SELECT site_number FROM plots WITH (UPDLOCK, HOLDLOCK) WHERE layout_id=@l', { l: l.id });
+  const have = await tx.query(`SELECT site_number FROM plots WITH (UPDLOCK, HOLDLOCK) WHERE layout_id=@l${isSplit(l) ? ' AND COALESCE(layout_part,1)=@lp' : ''}`, { l: l.id, lp: part }); // numbers are per part
   const used = new Set(have.map(x => String(x.site_number).trim().toLowerCase()));
   const taken = plots.filter(p => used.has(p.site_number.toLowerCase())).map(p => p.site_number);
   if (taken.length) throw conflict(`Plot ${taken.slice(0, 12).join(', ')}${taken.length > 12 ? '…' : ''} already exists in this layout. Reload the page to see the latest plots.`);

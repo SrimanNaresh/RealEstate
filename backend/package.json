@@ -6,7 +6,7 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
-    "dev": "node --watch src/server.js",
+    "dev": "node scripts/dev.mjs",
     "migrate": "node src/migrate.js",
     "seed:demo": "node src/seedDemo.js"
   },
