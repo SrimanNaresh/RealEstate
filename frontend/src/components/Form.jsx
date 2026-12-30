@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../lib/api.js';
 import { label as lbl, toLocalInput, fromLocalInput, dateOnly } from '../lib/format.js';
-import { ErrorBox, Field, Modal, Spinner, Tabs } from './ui.jsx';
+import { ErrorBox, Field, Modal, Spinner } from './ui.jsx';
+import { Icon } from './Shell.jsx';
 
 const cache = new Map();
 /** Load a list endpoint once per session-ish (short cache), returns rows. */
@@ -70,13 +71,13 @@ export function SearchPicker({ path, value, display, onChange, labelOf = r => `$
 
 /**
  * Schema-driven form fields.
- * field: {name, label, type, required, options, full, hint, path, labelOf, params, show(values), min, step, placeholder}
+ * field: {name, label, type, required, options, full, hint, path, labelOf, params, show(values), min, step, placeholder, row, hidden (checked, but drawn by another field), ownLabel (a custom field that shows its label itself)}
+ * row: neighbouring fields with the same row name share one full-width row, the first only as wide as it needs.
  */
 export function FormFields({ fields, values, setValues, errors = {}, columns = 2 }) {
   const set = (n, v) => setValues(s => ({ ...s, [n]: v }));
-  return (
-    <div className={columns === 4 ? 'form-grid cols-4' : columns === 1 ? 'form-grid cols-1' : 'form-grid'}>
-      {fields.filter(f => !f.show || f.show(values)).map(f => {
+  const shown = fields.filter(f => !f.hidden && (!f.show || f.show(values)));
+  const one = f => {
         const v = values[f.name];
         const required = typeof f.required === 'function' ? f.required(values) : !!f.required;
         if (f.type === 'heading') return <div key={f.name} className="form-section full">{f.label}{f.hint && <span className="small muted"> · {f.hint}</span>}</div>;
@@ -97,7 +98,16 @@ export function FormFields({ fields, values, setValues, errors = {}, columns = 2
           case 'custom': input = f.render(v, val => set(f.name, val), values, setValues); break;
           default: input = <input type={f.type || 'text'} className="input" value={v ?? ''} onChange={e => set(f.name, e.target.value)} placeholder={f.placeholder} maxLength={f.max} autoComplete="off" />;
         }
-        return <Field key={f.name} label={f.label} required={required} hint={f.hint} error={errors[f.name]} full={(columns !== 4 && f.full) || f.type === 'textarea' || f.wide} span2={columns === 4 && f.full && f.type !== 'textarea'}>{input}</Field>;
+        return <Field key={f.name} label={f.ownLabel ? null : f.label} required={required} hint={f.hint} error={errors[f.name]} full={(columns !== 4 && f.full) || f.type === 'textarea' || f.wide} span2={columns === 4 && f.full && f.type !== 'textarea'}>{input}</Field>;
+  };
+  return (
+    <div className={columns === 4 ? 'form-grid cols-4' : columns === 1 ? 'form-grid cols-1' : 'form-grid'}>
+      {shown.map((f, i) => {
+        if (!f.row) return one(f);
+        if (shown[i - 1]?.row === f.row) return null; // drawn with the first of its row
+        let end = i;
+        while (shown[end]?.row === f.row) end++;
+        return <div key={`row-${f.row}`} className="field-row full">{shown.slice(i, end).map(one)}</div>;
       })}
     </div>
   );
@@ -142,7 +152,7 @@ export function FormPage({ fields, initial = {}, onSubmit, onCancel, submitLabel
     if (!tabs) return [];
     const out = [];
     for (const f of fields) {
-      if (f.type === 'heading') out.push({ key: f.name, label: f.label, hint: f.hint, fields: [] });
+      if (f.type === 'heading') out.push({ key: f.name, label: f.label, hint: f.hint, icon: f.icon, fields: [] });
       else { if (!out.length) out.push({ key: '_first', label: 'Details', fields: [] }); out[out.length - 1].fields.push(f); }
     }
     return out;
@@ -150,6 +160,7 @@ export function FormPage({ fields, initial = {}, onSubmit, onCancel, submitLabel
   const tabKeys = [...groups.map(g => g.key), ...extraTabs.map(t => t.key)];
   const [tab, setTab] = useState(tabKeys[0]);
   const [missing, setMissing] = useState([]);
+  const reached = useRef(0); // the furthest step opened
   const onMissing = names => {
     setMissing(names);
     const g = groups.find(x => x.fields.some(f => names.includes(f.name)));
@@ -159,6 +170,7 @@ export function FormPage({ fields, initial = {}, onSubmit, onCancel, submitLabel
   // againValues(values): what the form keeps after “add another” (default: back to initial)
   const again = () => { setValues(v => (againValues ? againValues(v) : initial)); setTab(tabKeys[0]); setMissing([]); window.scrollTo({ top: 0 }); };
   const at = tabKeys.indexOf(tab);
+  reached.current = Math.max(reached.current, at);
   const buttons = (
     <div className="row mt" style={{ justifyContent: tabs ? 'center' : 'flex-end', gap: 8 }}>
       <button className="btn" type="button" onClick={onCancel}>Cancel</button>
@@ -171,16 +183,17 @@ export function FormPage({ fields, initial = {}, onSubmit, onCancel, submitLabel
     const bad = g => g.fields.some(f => (missing.includes(f.name) && empty(f.name)) || errs[f.name]);
     const g = groups.find(x => x.key === tab);
     const extra = extraTabs.find(x => x.key === tab);
-    // a step-by-step form: numbered tabs, the step's title, and Previous (left) / Next or save (right) at the foot
-    const steps = [...groups.map(x => ({ key: x.key, label: x.label, alert: bad(x) })), ...extraTabs.map(x => ({ key: x.key, label: x.label }))];
+    // ticked: opened already (or a saved record), with nothing required left empty or to fix
+    const filled = g => !bad(g) && g.fields.every(f => !(typeof f.required === 'function' ? f.required(values) : f.required) || (f.show && !f.show(values)) || !empty(f.name));
+    // a step-by-step form: arrow-shaped steps, the step's title, and Previous (left) / Next or save (right) at the foot
+    const steps = [...groups.map((x, i) => ({ key: x.key, label: x.label, icon: x.icon, alert: bad(x), done: (initial.id || i < reached.current) && filled(x) })), ...extraTabs.map(x => ({ key: x.key, label: x.label, icon: x.icon }))];
     const last = at === steps.length - 1, cur = steps[at], hint = g?.hint || extra?.hint;
     const go = i => { setTab(tabKeys[i]); window.scrollTo({ top: 0, behavior: 'smooth' }); };
     return (
-      <form className="card form-steps" onSubmit={submit}>
+      <form className="form-steps" onSubmit={submit}>
         {intro}
-        <div className="form-steps-tabs">
-          <Tabs value={tab} onChange={setTab} tabs={steps.map((x, i) => ({ ...x, label: <><span className={`step-no${i < at ? ' done' : ''}`}>{i < at ? '✓' : i + 1}</span>{x.label}</> }))} />
-        </div>
+        <StepBar steps={steps} at={at} onChange={setTab} />
+        <div className="card form-steps-card">
         <div className="form-steps-body">
           <div className="form-step-head">
             <div><h2>{cur?.label}</h2>{hint && <div className="small muted">{hint[0].toUpperCase() + hint.slice(1)}</div>}</div>
@@ -198,6 +211,7 @@ export function FormPage({ fields, initial = {}, onSubmit, onCancel, submitLabel
               <button className="btn primary" type="submit" disabled={busy}>{busy ? <Spinner /> : submitLabel}</button>
             </> : <button className="btn primary" type="button" onClick={() => go(at + 1)}>Next: {steps[at + 1].label} ›</button>}
           </div>
+        </div>
         </div>
       </form>
     );
@@ -258,4 +272,22 @@ export function clean(v) {
   const o = {};
   for (const [k, x] of Object.entries(v)) o[k] = x === '' ? null : x;
   return o;
+}
+
+/** Arrow-shaped steps: a tick on those done, the open one in blue to green with its icon, a number on the others. steps: [{key, label, icon, done, alert}] */
+function StepBar({ steps, at, onChange }) {
+  return (
+    <nav className="step-bar" aria-label="Steps">
+      {steps.map((s, i) => {
+        const open = i === at, done = !open && s.done;
+        return (
+          <button key={s.key} type="button" className={`step-item${open ? ' active' : ''}${done ? ' done' : ''}${s.alert ? ' alert' : ''}`} title={s.label} aria-current={open ? 'step' : undefined}
+            aria-label={`Step ${i + 1}: ${s.label}${s.alert ? ', has a field to fix' : done ? ', done' : ''}`} onClick={() => onChange(s.key)}>
+            <span className="step-dot">{s.alert ? '!' : done ? <Icon name="tick" size={14} /> : open && s.icon ? <Icon name={s.icon} size={15} /> : i + 1}</span>
+            <span className="step-label">{s.label}</span>
+          </button>
+        );
+      })}
+    </nav>
+  );
 }

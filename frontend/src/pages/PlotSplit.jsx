@@ -8,7 +8,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../lib/api.js';
 import { useAuth } from '../lib/auth.jsx';
 import { EntitySelect } from '../components/Form.jsx';
-import Land3D, { landGeometry, landShapeOf, projectLayouts, readSplits } from '../components/Land3D.jsx';
+import Land3D, { featuresOnLand, landGeometry, landShapeOf, projectLayouts, readSplits } from '../components/Land3D.jsx';
 import { ConfirmModal, ErrorBox, Field, Kpi, Loading, PageHead, Spinner, useAsync, useToast } from '../components/ui.jsx';
 import { label, number, money0 } from '../lib/format.js';
 import SizeOptions from '../components/SizeOptions.jsx';
@@ -72,7 +72,8 @@ export function Planner({ layout: l, project: p, info, canSave, onSaved, onOpen 
   const mine = geo.strips.filter(st => sameId(st.layoutId, l.id) && st.rect).map(st => ({ ...st, partNo: st.part || 1 }));
   const [pick, setPick] = useState(mine[0]?.partNo || 1);
   const rwFt = feats.roadWidthFt || DEFAULT_ROAD_FT;
-  const fr = useMemo(() => featureRects(feats.items, geo.sideFt), [JSON.stringify(feats.items), geo.sideFt]); // eslint-disable-line react-hooks/exhaustive-deps
+  const placed = featuresOnLand(p.site_features, geo).items; // drains along the roads as the layouts are split now
+  const fr = useMemo(() => featureRects(placed, geo.sideFt), [JSON.stringify(placed), geo.sideFt]); // eslint-disable-line react-hooks/exhaustive-deps
   const cfgOf = n => partConfig(cfgs[n], l.area_unit);
 
   // split every part; the plots are numbered from 1 in each

@@ -28,7 +28,7 @@ export const FEATURE_TYPES = [
   { type: 'arch', icon: '⛩', label: 'Entrance arch', tip: 'Drop it anywhere (near the main entrance it sits over the gate); set its width and height' },
 ];
 
-/** projects.site_features (JSON string or object) → { roadWidthFt, arch, items }. */
+/** projects.site_features (JSON string or object) → { roadWidthFt, arch, items, along }. along: the roads the `auto` items were last laid along (roadsKey). */
 export function readFeatures(v) {
   let o = v;
   if (typeof v === 'string') { try { o = JSON.parse(v); } catch { o = null; } }
@@ -38,7 +38,7 @@ export function readFeatures(v) {
   const a = o.arch;
   const arch = a && typeof a === 'object' ? { widthFt: n(a.widthFt), heightFt: n(a.heightFt), // a size may be blank while it is typed
     ...(Number.isFinite(n(a.x)) && Number.isFinite(n(a.z)) ? { x: n(a.x), z: n(a.z), dir: a.dir === 'v' ? 'v' : 'h' } : {}) } : null; // no x / z: over the main entrance
-  return { roadWidthFt: Number(o.roadWidthFt) > 0 ? Number(o.roadWidthFt) : null, arch, items };
+  return { roadWidthFt: Number(o.roadWidthFt) > 0 ? Number(o.roadWidthFt) : null, arch, items, along: typeof o.along === 'string' ? o.along : null };
 }
 
 /** The arch's size to draw: blank or too small sizes fall back to the default. */
@@ -86,14 +86,17 @@ export function itemBox(it, sideFt) {
   return { w: 0, h: 0 };
 }
 
+const lightCount = lenFt => Math.max(1, Math.floor(lenFt / LIGHT_GAP_FT));
+
 /**
  * Drains and lights along every road a layout has: one drain along each road side of each layout (where its land meets
- * the road), and lights every LIGHT_GAP_FT down the middle of that road strip.
+ * the road), and lights every LIGHT_GAP_FT down the middle of that road strip. They are marked `auto`: followRoads lays
+ * them again when the roads change.
  * parts: [{ rect: {x0..z1}, inner: {x0..z1}, roads: ['N', …] }]
  */
 export function alongRoads(type, parts, sideFt) {
   const out = [];
-  parts.forEach(({ rect: r, inner: q, roads }) => {
+  parts.forEach(({ rect: r, inner: q, roads }, p) => {
     roads.forEach(k => {
       const hor = k === 'N' || k === 'S';
       const [a0, a1] = hor ? [q.x0, q.x1] : [q.z0, q.z1];
@@ -102,15 +105,72 @@ export function alongRoads(type, parts, sideFt) {
       const len = (a1 - a0) * sideFt;
       if (len < 5) return;
       if (type === 'drain') {
-        out.push({ id: newId(), type, x: hor ? (a0 + a1) / 2 : edge, z: hor ? edge : (a0 + a1) / 2, lenFt: Math.round(len), dir: hor ? 'h' : 'v' });
+        out.push({ id: `${type}-${p}${k}`, auto: true, type, x: hor ? (a0 + a1) / 2 : edge, z: hor ? edge : (a0 + a1) / 2, lenFt: Math.round(len), dir: hor ? 'h' : 'v' });
         return;
       }
-      const n = Math.max(1, Math.floor(len / LIGHT_GAP_FT));
+      const n = lightCount(len);
       for (let i = 0; i < n; i++) {
         const t = a0 + ((i + 0.5) / n) * (a1 - a0);
-        out.push({ id: newId(), type, x: hor ? t : mid, z: hor ? mid : t });
+        out.push({ id: `${type}-${p}${k}${i}`, auto: true, type, x: hor ? t : mid, z: hor ? mid : t });
       }
     });
   });
   return out;
+}
+
+/** Short key of where the roads run; it changes when a layout is split another way, resized, or given other roads. */
+function roadsKey(parts) {
+  const text = parts.map(({ rect: r, inner: q, roads }) => [r.x0, r.x1, r.z0, r.z1, q.x0, q.x1, q.z0, q.z1].map(v => Math.round(v * 1000)).join() + roads.join('')).join('|');
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) h = (Math.imul(h, 33) ^ text.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+
+/** Whether alongRoads could have put this drain or light along a side of rect r, whatever the road width then and whichever other sides had a road. */
+function wasAlong(it, r, sideFt) {
+  const tol = 1 / sideFt, near = (a, b) => Math.abs(a - b) < tol;
+  return ['N', 'S', 'W', 'E'].some(k => {
+    const hor = k === 'N' || k === 'S';
+    if (it.type === 'drain' && (it.dir === 'v') === hor) return false;
+    const [t, across] = hor ? [it.x, it.z] : [it.z, it.x];
+    const [a0, a1] = hor ? [r.x0, r.x1] : [r.z0, r.z1];
+    const off = { N: across - r.z0, S: r.z1 - across, W: across - r.x0, E: r.x1 - across }[k];
+    if (off < tol || t < a0 || t > a1) return false;
+    const strip = it.type === 'drain' ? off : off * 2; // a light stands in the middle of the strip
+    if (strip > Math.min(r.x1 - r.x0, r.z1 - r.z0) / 3 + tol) return false;
+    return [0, strip].some(s0 => [0, strip].some(s1 => {
+      const b0 = a0 + s0, b1 = a1 - s1, len = (b1 - b0) * sideFt;
+      if (it.type === 'drain') return near(t, (b0 + b1) / 2) && Math.abs(Number(it.lenFt) - len) < 1.5;
+      const n = lightCount(len), i = Math.round(((t - b0) / (b1 - b0)) * n - 0.5);
+      return i >= 0 && i < n && near(t, b0 + ((i + 0.5) / n) * (b1 - b0));
+    }));
+  });
+}
+
+/**
+ * The decorations with the drains and lights that were laid along all roads on the roads as they run now: when a layout is
+ * split the other way (or its roads change) they are laid again. Parks and items placed by hand stay where they are.
+ * splits(): every way the land could have been split, as lists of rects. Plans saved before items were marked `auto` are
+ * recognised from it: the split that explains most of them is the one they were laid along.
+ */
+export function followRoads(feats, parts, sideFt, splits) {
+  const key = roadsKey(parts);
+  if (feats.along === key || !parts.length || !feats.items.some(it => it.type !== 'park')) return feats;
+  let items = feats.items;
+  const old = !feats.along && !items.some(it => it.auto);
+  const ways = old ? splits() : [];
+  ['drain', 'light'].forEach(type => {
+    const all = items.filter(it => it.type === type);
+    let auto = all.filter(it => it.auto);
+    if (old) ways.forEach(rects => {
+      const found = all.filter(it => rects.some(r => r && wasAlong(it, r, sideFt)));
+      if (found.length > auto.length) auto = found;
+    });
+    if (!auto.length) return;
+    const now = alongRoads(type, parts, sideFt), tol = 1 / sideFt;
+    const inPlace = old && auto.every(it => now.some(q => Math.abs(q.x - it.x) < tol && Math.abs(q.z - it.z) < tol && (type === 'light' || q.dir === (it.dir || 'h'))));
+    const gone = new Set(auto);
+    items = inPlace ? items.map(it => (gone.has(it) ? { ...it, auto: true } : it)) : [...items.filter(it => !gone.has(it)), ...now];
+  });
+  return { ...feats, items, along: key };
 }

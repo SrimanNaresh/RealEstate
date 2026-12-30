@@ -245,7 +245,9 @@ const siteFeatures = z.preprocess(v => {
     id: z.string().max(40), type: z.enum(['park', 'drain', 'light']), x: frac, z: frac,
     area: optNum(0.01, 1e8), unit: z.enum(['SQFT', 'CENT']).optional(),
     lenFt: optNum(1, 100000), dir: z.enum(['h', 'v']).optional(),
+    auto: z.boolean().optional(), // laid along all roads: laid again when the layouts are split another way
   })).max(1000).default([]),
+  along: z.string().max(40).nullable().optional(), // the roads the auto items were laid along
 }).nullable()).optional();
 const saveSiteFeatures = (tx, b, tenantId) => (b.site_features === undefined ? null
   : tx.exec('UPDATE projects SET site_features=@sf, updated_at=SYSUTCDATETIME() WHERE id=@p AND tenant_id=@t',

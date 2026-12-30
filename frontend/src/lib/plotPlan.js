@@ -173,6 +173,26 @@ export function planPlots({ sideFt, depthFt, roadFt = 30, orient = 'ew', items =
 
 export const FACING_SHORT = { NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W', NORTH_EAST: 'NE', NORTH_WEST: 'NW', SOUTH_EAST: 'SE', SOUTH_WEST: 'SW' };
 
+const TURN = { N: 0, NE: 45, E: 90, SE: 135, S: 180, SW: 225, W: 270, NW: 315 };
+/** The side a drawn plot faces: its own facing (facingShort), else the way it lies on the plan. 'N', 'E' … or 'NE', 'SW' … */
+export const plotSide = p => (p.facingShort in TURN ? p.facingShort : FACING_SHORT[p.facing] || null);
+/**
+ * The arrow on a w × h plot pointing out of the side it faces, clear of the number and size in the middle.
+ * top / bottom: free height above and below that text; edge: width of the strip along the front.
+ * lift: height at the bottom of the plot covered by a label, which an arrow pointing south stays above.
+ * Returns { x, y: its middle from the plot's top left corner, deg: turn from north, s: size } or null when there is no room.
+ */
+export function facingArrow(side, w, h, top, bottom, edge = 0, lift = 0) {
+  if (!(side in TURN)) return null;
+  const south = side.includes('S'), room = south ? bottom - lift : top, slant = side.length > 1, up = side === 'N' || side === 'S';
+  const s = Math.min((room - (up || slant ? edge : 0)) / (up ? 2 : slant ? 2.1 : 1.6), (w - edge) / (up ? 1.8 : 3.6), 34); // the arrow is 1.7 s long and 1.4 s wide
+  if (!(s > 0)) return null;
+  const half = up ? s * 0.95 : s, y = side === 'E' || side === 'W' ? top / 2 : south ? h - lift - edge - half : edge + half;
+  return { x: up ? w / 2 : side.includes('E') ? w - edge - s * 0.98 : edge + s * 0.98, y, deg: TURN[side], s };
+}
+/** Outline of that arrow around its middle, pointing north (y down). */
+export const arrowPoints = s => [[0, -0.85], [0.7, 0.15], [0.25, 0.15], [0.25, 0.85], [-0.25, 0.85], [-0.25, 0.15], [-0.7, 0.15]].map(([x, y]) => [x * s, y * s]);
+
 /** Frontage (w) and depth (d) of a plot record in ft: width × length when both are known, else a square of the area. */
 export function plotDims(p) {
   const L = Number(p.length_ft), Wd = Number(p.width_ft), A = Number(p.area_sqft);
@@ -242,4 +262,51 @@ export const PREFERRED_FACING = ['NORTH', 'EAST', 'NORTH_EAST'];
 
 export function readOrient(layoutId) {
   try { return (layoutId && localStorage.getItem(`plot-plan-orient:${layoutId}`)) || 'ew'; } catch { return 'ew'; }
+}
+
+/**
+ * Splitting a layout into plots that each reach a road outside it, by the sides its roads are on:
+ *   'v' vertical: plots side by side, west to east, running to the North / South road
+ *   'h' horizontal: plots one below another, north to south, running to the East / West road
+ * rows: how many plots deep the split may be (back to back when both sides have a road). null: no road on those sides.
+ */
+export const SPLIT_SIDES = { v: ['N', 'S'], h: ['E', 'W'] };
+export function roadSplit(split, roads = []) {
+  const sides = SPLIT_SIDES[split]?.filter(k => roads.includes(k)) || [];
+  return sides.length ? { split, orient: split === 'v' ? 'ew' : 'ns', rows: sides.length, sides } : null;
+}
+/** The split asked for, or the other one where a layout has no road for it; null when it has no road at all. */
+export const splitFor = (split, roads) => (split ? roadSplit(split, roads) || roadSplit(split === 'v' ? 'h' : 'v', roads) : null);
+
+const SIDE_OF = { NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W' }, FACE_OF = { N: 'NORTH', S: 'SOUTH', E: 'EAST', W: 'WEST' }, ACROSS = { N: 'S', S: 'N', E: 'W', W: 'E' };
+/** Whether a plot { x, z, w, d } of a W × D ft layout lies along its road on side k (half a foot of rounding allowed). */
+const onRoad = (q, k, W, D, roads) => roads.includes(k) && ({ N: q.z, S: D - q.z - q.d, W: q.x, E: W - q.x - q.w })[k] < 0.5;
+/** The road sides a plot lies along: ['N', 'W'] for one on the corner of the north and west roads. */
+export const roadsAt = (q, W, D, roads) => ['N', 'E', 'S', 'W'].filter(k => onRoad(q, k, W, D, roads));
+/**
+ * Turns one new plot to the facing chosen for it. The plot keeps its place; its breadth is always the side along its front, so breadth
+ * and length change places when it turns a quarter (size: { w: breadth, d: length }). A corner facing (North East …) is only its name:
+ * its front stays on the side the plan gave it.
+ */
+export function turnPlot(q, face, size) {
+  q.planFacing = q.facing;
+  if (!face || face === q.facing) return;
+  q.chosen = true;
+  if (!SIDE_OF[face]) { q.face = face; return; }
+  const ns = f => f === 'NORTH' || f === 'SOUTH', z = q.sz || size;
+  if (ns(face) !== ns(q.facing) && z) q.sz = { w: z.d, d: z.w };
+  q.facing = face;
+}
+/** Whether the front of a plot is on a road outside its layout. */
+export const frontOnRoad = (q, W, D, roads) => onRoad(q, SIDE_OF[q.facing], W, D, roads);
+/**
+ * Turns the new plots to the road: one with its back to a road and none in front faces it instead. A plot with a road at both
+ * ends faces the way the layout does (`facing`: N / E / S / W), else north or east.
+ */
+export function faceRoads(placed, W, D, roads, facing = null) {
+  placed.forEach(q => {
+    const k = SIDE_OF[q.facing], o = ACROSS[k];
+    if (q.kind === 'existing' || !k || !onRoad(q, o, W, D, roads)) return;
+    if (!onRoad(q, k, W, D, roads) || o === facing || (k !== facing && (o === 'N' || o === 'E'))) q.facing = FACE_OF[o];
+  });
 }

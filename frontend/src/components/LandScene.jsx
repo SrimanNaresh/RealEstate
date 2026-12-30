@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { DEFAULT_ROAD_FT, archAtGate, archSize, itemBox, parkSqft, WALK_COLOR, roadStrip } from '../lib/siteFeatures.js';
+import { arrowPoints, facingArrow, plotSide } from '../lib/plotPlan.js';
 
 const S = 100; // plot side, scene units
 const B = 150; // terrain block side
@@ -321,6 +322,7 @@ export default function LandScene({ sideFt, areas = [], free = { x0: 0, x1: 1, z
         mtx.compose(new THREE.Vector3((x0 + x1) / 2, kerbH / 2 + 0.1, (z0 + z1) / 2), qI, new THREE.Vector3(w, kerbH, d)); kerbs.setMatrixAt(ki++, mtx);
       };
       const showNumbers = plots.length <= 600; // each number is its own small texture
+      const arrowMat = new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.95, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -5 });
       const tintCache = new Map();
       const tint = (color, opacity) => {
         const key = `${color}|${opacity}`;
@@ -342,6 +344,13 @@ export default function LandScene({ sideFt, areas = [], free = { x0: 0, x1: 1, z
             const decal = new THREE.Mesh(new THREE.PlaneGeometry(tw, th), new THREE.MeshBasicMaterial({
               map: track(numberTexture(p.number, p.facingShort, p.ghost)), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 }));
             decal.rotation.x = -Math.PI / 2; decal.position.set((x0 + x1) / 2, 0.16, (z0 + z1) / 2); scene.add(decal);
+          }
+        }
+        if (showNumbers) { // an arrow on the ground pointing to the road or direction the plot faces
+          const pw = x1 - x0, pd = z1 - z0, band = (pd - Math.min(pw * 0.35, pd * 0.55)) / 2, ar = facingArrow(plotSide(p), pw, pd, band, band, kerbW * 1.5);
+          if (ar && ar.s > 0.15) {
+            const mesh = new THREE.Mesh(new THREE.ShapeGeometry(new THREE.Shape(arrowPoints(ar.s).map(([x, y]) => new THREE.Vector2(x, -y)))), arrowMat);
+            mesh.rotation.x = -Math.PI / 2; mesh.rotation.z = (-ar.deg * Math.PI) / 180; mesh.position.set(x0 + ar.x, 0.17, z0 + ar.y); scene.add(mesh);
           }
         }
         if (p.label && p.highlight) {

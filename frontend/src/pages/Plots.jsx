@@ -171,22 +171,25 @@ function SaveAllModal({ all, onClose, onConfirm }) {
   const sizes = new Map();
   const plots = all.parts.flatMap(x => x.plots);
   plots.forEach(p => { const k = `${number(p.width_ft)} × ${number(p.length_ft)} ft`; sizes.set(k, (sizes.get(k) || 0) + 1); });
-  const nos = plots.map(p => p.site_number), rate = all.body.parts[0]?.plots[0]?.standard_rate, rs = all.resize;
+  const nos = plots.map(p => p.site_number), rate = all.body.parts[0]?.plots[0]?.standard_rate, rs = all.resize, gone = all.resplit || [], nGone = gone.reduce((n, x) => n + x.nos.length, 0);
   const ft = v => number(Math.round(v * 100) / 100);
   return (
-    <ConfirmModal title={nos.length ? `Save ${nos.length} plots in ${all.label}?` : rs.length ? `Change saved plots in ${all.label}?` : `Save the internal walkway in ${all.label}?`} confirmLabel={nos.length ? `Save ${nos.length} plots` : rs.length ? 'Save new size' : 'Save walkway'} onClose={onClose} onConfirm={onConfirm}>
+    <ConfirmModal title={nGone ? `Replace ${nGone} saved plot${nGone === 1 ? '' : 's'} with ${nos.length} new one${nos.length === 1 ? '' : 's'}?` : nos.length ? `Save ${nos.length} plots in ${all.label}?` : rs.length ? `Change saved plots in ${all.label}?` : `Save the internal walkway in ${all.label}?`} confirmLabel={nGone ? 'Delete and re-split' : nos.length ? `Save ${nos.length} plots` : rs.length ? 'Save new size' : 'Save walkway'} onClose={onClose} onConfirm={onConfirm}>
       <ul style={{ margin: '0 0 12px', paddingLeft: 18 }}>{[...sizes].map(([k, n]) => <li key={k}><strong>{n}</strong> plot{n === 1 ? "" : "s"} of {k}</li>)}</ul>
       {all.parts.length > 1 && <ul style={{ margin: '0 0 12px', paddingLeft: 18 }}>{all.parts.map(x => <li key={x.label}>{x.label}: {x.plots.length ? <><strong>{x.plots.length}</strong> plots, {x.plots[0].site_number} to {x.plots.at(-1).site_number}</> : 'no new plots'}</li>)}</ul>}
+      {nGone > 0 && <div className="alert warn"><strong>These saved plots will be deleted. This cannot be undone:</strong>
+        {gone.map(x => <div key={x.label}>{x.label}: plot{x.nos.length === 1 ? '' : 's'} {x.nos.slice(0, 20).join(', ')}{x.nos.length > 20 ? ` and ${x.nos.length - 20} more` : ''}</div>)}
+        <div>Their rates, remarks and history go with them.</div></div>}
       {rs.length > 0 && <div className="alert warn"><strong>{rs.length === 1 ? 'This saved plot changes size:' : `These ${rs.length} saved plots change size:`}</strong>
         {rs.slice(0, 8).map(p => <div key={p.id}>Plot {p.site_number}: {ft(p.from.w)} × {ft(p.from.d)} ft → {ft(p.width_ft)} × {ft(p.length_ft)} ft</div>)}{rs.length > 8 && <div>and {rs.length - 8} more</div>}</div>}
       <p>{nos.length > 0 && <>{all.parts.length > 1 ? 'Numbered from 1 in each layout' : `Plots ${nos[0]} to ${nos[nos.length - 1]}`}, all Available at {money(rate)} per sq.ft. </>}{all.kept ? `The ${all.kept} plot${all.kept === 1 ? '' : 's'} already saved ${all.moved ? `keep${all.kept === 1 ? 's its' : ' their'} number and size, and move on the plan to make room for the walkway` : `stay${all.kept === 1 ? 's' : ''} as ${all.kept === 1 ? 'it is' : 'they are'}`}. ` : ''}{number(Math.round(all.openSqft))} sq.ft stays open.{all.walkSqft > 0 && ` The internal walkway takes ${number(Math.round(all.walkSqft))} sq.ft and is saved with the plots.`}</p>
-      <p className="small muted" style={{ marginBottom: 0 }}>{all.walkSqft > 0 ? '' : 'No internal roads or walkway are included, so plots in the middle rows have no road access. '}Special rate and remarks on the form are not copied.</p>
+      <p className="small muted" style={{ marginBottom: 0 }}>{all.walkSqft > 0 ? '' : all.allOnRoad ? 'Every new plot faces a road. ' : 'No internal roads or walkway are included, so plots in the middle rows have no road access. '}Special rate and remarks on the form are not copied.</p>
     </ConfirmModal>
   );
 }
 
 // Add plot: length × breadth is used for every ticked layout, the number is the next free one; the rest can be set on the plot's edit page
-const ADD_LEFT_OUT = ['area_unit', 'cents', 'cent_size', 'site_number', 'road_width_ft', 'adjacent_plots', 'is_irregular', 'area_sqft', 'plot_type', 'remarks']; // area: length × breadth, worked out on save; type: Regular (Corner set on the edit page)
+const ADD_LEFT_OUT = ['facing', 'area_unit', 'cents', 'cent_size', 'site_number', 'road_width_ft', 'adjacent_plots', 'is_irregular', 'area_sqft', 'plot_type', 'remarks']; // facing: chosen plot by plot under the plan; area: length × breadth, worked out on save; type: Regular (Corner set on the edit page)
 const ADD_BLANK = { plot_type: 'REGULAR', area_unit: 'SQFT', plot_selection: 'auto' }; // the form before anything is entered
 // Plot selection and No. of plots come right after Layout: Auto splits each layout ticked into that many equal plots, Manual uses the length and breadth entered
 const manual = v => v.plot_selection === 'manual';
@@ -194,7 +197,7 @@ const countField = { name: 'plots_count', label: 'No. of plots', type: 'number',
   hint: 'Plots in each layout ticked. Auto: split into this many equal plots. Manual: this many more of the length and breadth, beside the plots already saved (blank: one). If those leave no room, they take this size too and count in the number' };
 const selectField = { name: 'plot_selection', label: 'Plot selection', type: 'select', required: true,
   options: [{ value: 'auto', label: 'Auto (equal plots by area)' }, { value: 'manual', label: 'Manual (enter length and breadth)' }],
-  hint: 'Auto: the plot size is worked out from the layout area. What is left stays open space' };
+  hint: 'Auto: the plot size is worked out from the layout area. Use “Split plots” on the plan to cut them vertically or horizontally, so each faces a road. What is left stays open space' };
 const plotAddFields = plotFields.filter(f => !ADD_LEFT_OUT.includes(f.name)).flatMap(f => (f.name === 'layout_part' ? [f, selectField, countField] : [f]))
   .map(f => (f.name === 'area_sqft' ? { ...f, hint: 'Length × breadth, unless irregular' }
     : f.name === 'is_irregular' ? { ...f, show: manual }
@@ -202,7 +205,7 @@ const plotAddFields = plotFields.filter(f => !ADD_LEFT_OUT.includes(f.name)).fla
     : f.name === 'width_ft' ? { ...f, label: 'Breadth (ft)', required: true, min: MIN_SIDE_FT, placeholder: 'e.g. 30', hint: 'Frontage, along the road. Used in every layout ticked', show: v => manual(v) && !v.is_irregular }
     : f.name === 'layout_part' ? { ...f, required: true, hint: 'Tick more than one to use the same plot size in all of them. Plot numbers are given on save.',
       render: (v, set, values, setValues) => <LayoutPartsSelect layoutId={values.layout_id} values={values} onChange={nos => setValues(st => ({ ...(st.layout_parts_of === values.layout_id && st.layout_parts?.some(n => !nos.includes(n)) ? { ...ADD_BLANK, layout_id: st.layout_id, saved_n: st.saved_n } : st), // a layout unticked: start again
-        layout_parts: nos, layout_parts_of: values.layout_id, layout_part: nos[0] ?? null, site_number: null }))} /> } : f));
+        layout_parts: nos, resplit: undefined, layout_parts_of: values.layout_id, layout_part: nos[0] ?? null, site_number: null }))} /> } : f));
 
 /** /plots/new — optional ?layout_id= preselects the layout and returns to that layout's Plots tab. */
 export function PlotNew() {
@@ -238,16 +241,16 @@ export function PlotNew() {
           return true;
         }}
         againValues={v => ({ plot_type: 'REGULAR', area_unit: 'SQFT', layout_id: v.layout_id, layout_parts: v.layout_parts, layout_parts_of: v.layout_parts_of, layout_part: v.layout_part,
-          plot_selection: v.plot_selection, facing: v.facing, standard_rate: v.standard_rate, saved_n: (v.saved_n || 0) + 1 })}
-        onSubmit={async ({ layout_parts: ticked, layout_parts_of: _of, resize_saved: _, walkway_ft: _w, walkway_mode: _m, plots_count: count, plot_selection: how, kept_manual: _k, saved_n: _n, ...v }, again) => {
+          plot_selection: v.plot_selection, plot_split: v.plot_split, standard_rate: v.standard_rate, saved_n: (v.saved_n || 0) + 1 })}
+        onSubmit={async ({ layout_parts: ticked, layout_parts_of: _of, resize_saved: _, walkway_ft: _w, walkway_mode: _m, plots_count: count, plot_selection: how, plot_split: _ps, resplit: _rs, kept_manual: _k, plot_facings: _pf, saved_n: _n, ...v }, again) => {
           // more than one plot (No. of plots, or several layouts ticked): save the whole set drawn on the plan
-          if (Number(count) > 1 || ticked?.length > 1) {
-            const set = planRef.current;
+          const set = planRef.current;
+          if (Number(count) > 1 || ticked?.length > 1 || set?.resplit) {
             if (how === 'manual' && !(Number(v.length_ft) > 0 && Number(v.width_ft) > 0)) throw { message: 'Enter the length and breadth.' };
             if (!set?.count) throw { message: how === 'manual' ? 'No plot of this length and breadth fits in the free area left. Try a smaller size or fewer plots.' : 'Nothing new to save: the layouts ticked already have that many plots.' };
             const one = set.payload();
-            // saved plots change size: ask first (No: back to the form as it was)
-            if (one.resize.length) await new Promise((yes, no) => { setAll({ ...one, yes, no }); });
+            // saved plots change size or are replaced: ask first (No: back to the form as it was)
+            if (one.resize.length || one.resplit.length) await new Promise((yes, no) => { setAll({ ...one, yes, no }); });
             const out = await api.post(`/layouts/${one.layout.id}/planned-plots`, one.body);
             const nos = one.parts.flatMap(x => x.plots.map(p => p.site_number));
             toast(`${nos.length || out.created} plot${(nos.length || out.created) === 1 ? '' : 's'} added${nos.length ? ` (${one.parts.filter(x => x.plots.length).map(x => `${one.parts.length > 1 ? `${x.label}: ` : ''}${x.plots[0].site_number} to ${x.plots.at(-1).site_number}`).join(', ')})` : ''}`, 'success');
@@ -256,6 +259,8 @@ export function PlotNew() {
             return;
           }
           if (how === 'auto' && !(Number(v.length_ft) > 0 && Number(v.width_ft) > 0)) throw { message: count ? 'No plot size was found for this No. of plots. Try another number, or choose Manual.' : 'Enter the No. of plots, or choose Manual and enter the length and breadth.' };
+          // one new plot: its facing on the plan, and the breadth along that side
+          if (set?.one) v = { ...v, facing: set.one.facing, width_ft: set.one.width_ft, length_ft: set.one.length_ft };
           // an irregular plot has its own area, not the length and breadth
           const p = await api.post('/plots', v.is_irregular ? { ...v, length_ft: null, width_ft: null } : v);
           toast(`Plot ${p?.site_number || v.site_number} added`, 'success');

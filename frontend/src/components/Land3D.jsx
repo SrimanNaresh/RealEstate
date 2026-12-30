@@ -16,15 +16,13 @@ import { LandShapeView } from './LandShape.jsx';
 import { SIDES, SIDE_NAME, autoFacing, autoRoads, roadLine, shareRoads, sidesOf } from '../lib/layoutAccess.js';
 import { ErrorBox, useAsync } from './ui.jsx';
 import SiteFeaturesPanel, { FeaturePalette } from './SiteFeatures.jsx';
-import { DEFAULT_ARCH, DEFAULT_ROAD_FT, alongRoads, archSize, clampItem, newItem, placeArch, readFeatures, WALK_COLOR, roadStrip, roadTake } from '../lib/siteFeatures.js';
+import { Icon } from './Shell.jsx';
+import { DEFAULT_ARCH, DEFAULT_ROAD_FT, alongRoads, archSize, clampItem, followRoads, newItem, placeArch, readFeatures, WALK_COLOR, roadStrip, roadTake } from '../lib/siteFeatures.js';
 
 const LandScene = lazy(() => import('./LandScene.jsx'));
 
 const STRIP_COLORS = ['#2b6cb0', '#8250df', '#0e7c86', '#6e7781', '#1a7f37', '#cf222e', '#0969da', '#9a6700']; // no orange: that marks the layout being looked at
 const NEW_COLORS = ['#e8710a', '#d29922', '#bc4c00', '#c9a227']; // layouts being entered on the form
-const SQFT_PER_SQM = 10.7639104;
-const PLOT_30x40 = 1200; // a common residential plot, sq.ft
-const FOOTBALL = 76854; // a 105 × 68 m pitch, sq.ft
 const FOCUS_COLOR = '#e8710a';
 const focusColor = p => (TAKEN.includes(p.status) ? PLOT_COLORS[saleStatus(p)] : FOCUS_COLOR); // a booked or sold plot keeps its own colour
 
@@ -225,6 +223,28 @@ export function landGeometry({ area, unit = 'ACRE', layouts = [], roadSides = nu
   return { ent, sides, totalSqft, sideFt: Math.sqrt(totalSqft), strips, rects, free, scaleBy };
 }
 
+/** The land of each layout inside its roads, for drains and lights along all roads. */
+function roadPartsOf({ strips, rects, sideFt }, rwFt) {
+  return strips.map((st, i) => {
+    const r = rects[i]; if (!r) return null;
+    const W = (r.x1 - r.x0) * sideFt, D = (r.z1 - r.z0) * sideFt, m = roadStrip(rwFt / 2, W, D) / sideFt, has = k => (st.roads.includes(k) ? m : 0);
+    return { rect: r, inner: { x0: r.x0 + has('W'), x1: r.x1 - has('E'), z0: r.z0 + has('N'), z1: r.z1 - has('S') }, roads: st.roads };
+  }).filter(Boolean);
+}
+
+/** Every way the layouts could be split (the first always starts a column); with many layouts only all vertical / all horizontal. */
+function allSplits(strips) {
+  const n = strips.length - 1;
+  const ways = n > 7 ? [() => 'vertical', () => 'horizontal'] : Array.from({ length: 2 ** Math.max(0, n) }, (_, b) => i => ((b >> (i - 1)) & 1 ? 'horizontal' : 'vertical'));
+  return ways.map(dir => cutLand(strips.map((st, i) => ({ f: st.f, dir: i ? dir(i) : 'vertical' }))).rects);
+}
+
+/** projects.site_features as they lie on the land now: drains and lights laid along all roads follow the way the layouts are split. geo: landGeometry. */
+export function featuresOnLand(features, geo) {
+  const feats = readFeatures(features);
+  return followRoads(feats, roadPartsOf(geo, feats.roadWidthFt || DEFAULT_ROAD_FT), geo.sideFt, () => allSplits(geo.strips));
+}
+
 /** The split / facing / road choices for a project's layouts kept in this browser (see useSplits). */
 export function readSplits(storageKey) {
   try { return (storageKey && JSON.parse(localStorage.getItem(`land3d-split:${storageKey}`))) || {}; } catch { return {}; }
@@ -297,7 +317,7 @@ export default function Land3D({ area, unit = 'ACRE', layouts = [], height = 360
   const [selected, setSelected] = useState(null);
   const compass = useRef(null);
   if (!totalSqft) return null;
-  const feats = readFeatures(features);
+  const feats = featuresOnLand(features, geo);
   const editable = !!onFeaturesChange;
   const rwFt = feats.roadWidthFt || DEFAULT_ROAD_FT;
   const sideFt = Math.sqrt(totalSqft);
@@ -357,18 +377,73 @@ export default function Land3D({ area, unit = 'ACRE', layouts = [], height = 360
     setFeats({ ...feats, items: [...feats.items, it] }); setSelected(it.id);
   };
   const moveFeature = (id, x, z) => (id === 'arch' ? setFeats({ ...feats, arch: placeArch(feats.arch, x, z, gateSide) }) : setFeats({ ...feats, items: feats.items.map(it => (it.id === id ? clampItem({ ...it, x, z }, sideFt) : it)) }));
-  // the land of each layout inside its roads, for drains and lights along all roads
-  const roadParts = strips.map((st, i) => {
-    const r = rects[i]; if (!r) return null;
-    const W = (r.x1 - r.x0) * sideFt, D = (r.z1 - r.z0) * sideFt, m = roadStrip(rwFt / 2, W, D) / sideFt, has = k => (st.roads.includes(k) ? m : 0);
-    return { rect: r, inner: inners.get(st.n) || { x0: r.x0 + has('W'), x1: r.x1 - has('E'), z0: r.z0 + has('N'), z1: r.z1 - has('S') }, roads: st.roads };
-  }).filter(Boolean);
+  const roadParts = roadPartsOf(geo, rwFt);
   const fillRoads = type => setFeats({ ...feats, items: [...feats.items.filter(it => it.type !== type), ...alongRoads(type, roadParts, sideFt)] });
 
-  const sideM = sideFt / 3.28084;
-  const gross30x40 = Math.floor(totalSqft / PLOT_30x40);
-  const pitches = totalSqft / FOOTBALL;
   const placeholder = msg => <div className="land3d-canvas land3d-placeholder" style={{ height }}>{msg}</div>;
+  // under the view: the layouts (facing, roads, split) and what the colours of the decorations mean
+  const layoutList = strips.length > 0 && !hideList && (
+      <div className="land3d-layouts">
+        {strips.map(s => (
+          <div key={s.n} className="land3d-layout">
+            <i style={{ background: s.color }} />
+            <span className="land3d-layout-name"><strong>{s.label}</strong>{s.name ? ` · ${s.name}` : ''}{s.sub && <span className="small muted"> · {s.sub}</span>}
+              {counts.has(s.n) && <PlotCounts c={counts.get(s.n)} hot={hot.has(s.n)} savedOnly={savedOnly} />}</span>
+            {counts.has(s.n) && !savedOnly && (
+              <label className="land3d-access small">
+                <span className="muted">Plots face</span>
+                <select className="input sm" value={prefOf(s.key)} onChange={e => setPref(s.key, e.target.value)}
+                  title="Back-to-back rows fit the most plots, half facing each way. North or East only gives every row its own road: every plot faces that way, a few less fit.">
+                  <option value="both">Both sides of the road (most plots)</option>
+                  <option value="N">North facing only</option>
+                  <option value="E">East facing only</option>
+                </select>
+              </label>
+            )}
+            <div className="land3d-access">
+              {s.fixed || splitLocked ? (
+                <span className="small"><span className="muted">Faces</span> <strong>{SIDE_NAME[s.facing]}</strong>
+                  <span className="muted"> · Road on</span> <strong>{s.roads.map(k => SIDE_NAME[k]).join(', ') || 'no side'}</strong></span>
+              ) : (
+                <>
+                  <label className="small muted" htmlFor={`face-${s.n}`}>Faces</label>
+                  <select id={`face-${s.n}`} className="input sm" value={s.facingAuto ? '' : s.facing} onChange={e => change([[s.n, { facing: e.target.value || null }]])}>
+                    <option value="">Auto ({SIDE_NAME[s.autoFacing]})</option>
+                    {SIDES.map(k => <option key={k} value={k}>{SIDE_NAME[k]}</option>)}
+                  </select>
+                  <span className="small muted">Road on</span>
+                  <div className="land3d-seg" role="group" aria-label={`Sides of ${s.label} with a road`}>
+                    {SIDES.map(k => (
+                      <button key={k} type="button" className={`btn sm ${s.roads.includes(k) ? 'primary' : ''}`} aria-pressed={s.roads.includes(k)} disabled={!!roadLock(s, k)}
+                        title={roadLock(s, k) || `${SIDE_NAME[k]}${rects[strips.indexOf(s)] && roadLine(strips.indexOf(s), k, rects).length > 1 ? ' (shared with the layout next to it)' : ''}`} onClick={() => toggleRoad(s, k)}>{k}</button>
+                    ))}
+                    {!s.roadsAuto && <button type="button" className="btn sm" title="Work the road sides out from where the layout sits" onClick={() => change([[s.n, { roads: null }]])}>Auto</button>}
+                  </div>
+                </>
+              )}
+            </div>
+            {splitLocked ? <span className="small muted">{s.dir === 'horizontal' ? '☰ Horizontal' : '⫼ Vertical'}</span> : <div className="land3d-seg" role="group" aria-label={`Split ${s.label}`}>
+              {[['horizontal', '☰', 'Horizontal', 'Stack below the previous layout, in its column'], ['vertical', '⫼', 'Vertical', 'Start a new column']].map(([d, icon, text, tip]) => (
+                <button key={d} type="button" className={`btn sm ${s.dir === d ? 'primary' : ''}`} aria-pressed={s.dir === d} onClick={() => setDir(s.n, d)} title={tip}>
+                  <span aria-hidden="true">{icon}</span> {text}
+                </button>
+              ))}
+            </div>}
+          </div>
+        ))}
+        {freeLeft && <div className="land3d-layout"><i style={{ background: '#5f8f3e' }} /><span className="land3d-layout-name">Not in a layout</span></div>}
+        {scaleBy < 1 && <div className="small" style={{ color: 'var(--red)' }}>Layouts add up to more than the project area; they are scaled to fit.</div>}
+      </div>
+    );
+  const featureLegend = (feats.items.length > 0 || feats.arch) && (
+      <div className="land3d-legend">
+        {feats.items.some(it => it.type === 'park') && <span><i style={{ background: '#a5d47a', border: '1px solid #5d9a3a' }} />Park</span>}
+        {feats.items.some(it => it.type === 'drain') && <span><i style={{ background: '#3d8fd6' }} />Drainage</span>}
+        {feats.items.some(it => it.type === 'light') && <span><i style={{ background: '#ffd23f', borderRadius: '50%' }} />Street light</span>}
+        {feats.arch && <span><i style={{ background: '#c96f3b' }} />Entrance arch {number(archSize(feats.arch).widthFt)} ft wide × {number(archSize(feats.arch).heightFt)} ft high</span>}
+        {strips.length > 0 && <span className="muted">Roads between layouts {number(rwFt)} ft wide</span>}
+      </div>
+    );
   return (
     <div className="land3d">
       {landSwitch}
@@ -408,68 +483,20 @@ export default function Land3D({ area, unit = 'ACRE', layouts = [], height = 360
         {view === '3d' && <div className="land3d-compass" aria-hidden="true"><div ref={compass}><span>N</span></div></div>}
         <div className="land3d-hint">{view === 'plan' ? `Scroll or +/− to zoom · drag to move · double-click to reset · ${editable ? 'drag a park, drain or light to move it' : 'hover a plot for details'}` : noGl ? 'Drag to turn and tilt · scroll to zoom · double-click to reset' : 'Drag to rotate · scroll to zoom · right-drag to move'}</div>
       </div>
-      {!compact && <div className="land3d-facts">
-        <div><span className="muted">Total</span><strong>{number(area)} {label(unit).toLowerCase()}</strong></div>
-        <div><span className="muted">In sq.ft</span><strong>{number(Math.round(totalSqft))}</strong></div>
-        <div><span className="muted">In sq.m</span><strong>{number(Math.round(totalSqft / SQFT_PER_SQM))}</strong></div>
-        <div><span className="muted">Square of side</span><strong>{number(Math.round(sideFt))} ft · {number(Math.round(sideM))} m</strong></div>
-        <div><span className="muted">30×40 plots (gross)</span><strong>≈ {number(gross30x40)}</strong></div>
-        {pitches >= 0.1 && <div><span className="muted">Football pitches</span><strong>≈ {number(Number(pitches.toFixed(pitches < 10 ? 1 : 0)))}</strong></div>}
-      </div>}
-      {editable && <SiteFeaturesPanel feats={feats} onChange={setFeats} selected={selected} onSelect={setSelected} onFill={fillRoads} hasRoads={roadParts.some(p => p.roads.length)} />}
-      {strips.length > 0 && !hideList && (
-        <div className="land3d-layouts">
-          {strips.map(s => (
-            <div key={s.n} className="land3d-layout">
-              <i style={{ background: s.color }} />
-              <span className="land3d-layout-name"><strong>{s.label}</strong>{s.name ? ` · ${s.name}` : ''}{s.sub && <span className="small muted"> · {s.sub}</span>}
-                {counts.has(s.n) && <PlotCounts c={counts.get(s.n)} hot={hot.has(s.n)} savedOnly={savedOnly} />}</span>
-              {counts.has(s.n) && !savedOnly && (
-                <label className="land3d-access small">
-                  <span className="muted">Plots face</span>
-                  <select className="input sm" value={prefOf(s.key)} onChange={e => setPref(s.key, e.target.value)}
-                    title="Back-to-back rows fit the most plots, half facing each way. North or East only gives every row its own road: every plot faces that way, a few less fit.">
-                    <option value="both">Both sides of the road (most plots)</option>
-                    <option value="N">North facing only</option>
-                    <option value="E">East facing only</option>
-                  </select>
-                </label>
-              )}
-              <div className="land3d-access">
-                {s.fixed || splitLocked ? (
-                  <span className="small"><span className="muted">Faces</span> <strong>{SIDE_NAME[s.facing]}</strong>
-                    <span className="muted"> · Road on</span> <strong>{s.roads.map(k => SIDE_NAME[k]).join(', ') || 'no side'}</strong></span>
-                ) : (
-                  <>
-                    <label className="small muted" htmlFor={`face-${s.n}`}>Faces</label>
-                    <select id={`face-${s.n}`} className="input sm" value={s.facingAuto ? '' : s.facing} onChange={e => change([[s.n, { facing: e.target.value || null }]])}>
-                      <option value="">Auto ({SIDE_NAME[s.autoFacing]})</option>
-                      {SIDES.map(k => <option key={k} value={k}>{SIDE_NAME[k]}</option>)}
-                    </select>
-                    <span className="small muted">Road on</span>
-                    <div className="land3d-seg" role="group" aria-label={`Sides of ${s.label} with a road`}>
-                      {SIDES.map(k => (
-                        <button key={k} type="button" className={`btn sm ${s.roads.includes(k) ? 'primary' : ''}`} aria-pressed={s.roads.includes(k)} disabled={!!roadLock(s, k)}
-                          title={roadLock(s, k) || `${SIDE_NAME[k]}${rects[strips.indexOf(s)] && roadLine(strips.indexOf(s), k, rects).length > 1 ? ' (shared with the layout next to it)' : ''}`} onClick={() => toggleRoad(s, k)}>{k}</button>
-                      ))}
-                      {!s.roadsAuto && <button type="button" className="btn sm" title="Work the road sides out from where the layout sits" onClick={() => change([[s.n, { roads: null }]])}>Auto</button>}
-                    </div>
-                  </>
-                )}
-              </div>
-              {splitLocked ? <span className="small muted">{s.dir === 'horizontal' ? '☰ Horizontal' : '⫼ Vertical'}</span> : <div className="land3d-seg" role="group" aria-label={`Split ${s.label}`}>
-                {[['horizontal', '☰', 'Horizontal', 'Stack below the previous layout, in its column'], ['vertical', '⫼', 'Vertical', 'Start a new column']].map(([d, icon, text, tip]) => (
-                  <button key={d} type="button" className={`btn sm ${s.dir === d ? 'primary' : ''}`} aria-pressed={s.dir === d} onClick={() => setDir(s.n, d)} title={tip}>
-                    <span aria-hidden="true">{icon}</span> {text}
-                  </button>
-                ))}
-              </div>}
-            </div>
-          ))}
-          {freeLeft && <div className="land3d-layout"><i style={{ background: '#5f8f3e' }} /><span className="land3d-layout-name">Not in a layout</span></div>}
-          {scaleBy < 1 && <div className="small" style={{ color: 'var(--red)' }}>Layouts add up to more than the project area; they are scaled to fit.</div>}
-        </div>
-      )}
+      {editable ? (
+        <details className="card card-pad summary-card land3d-settings">
+          <summary>
+            <span className="summary-card-text">
+              <h2>Roads, drainage and layout settings</h2>
+              <span className="small muted">{selected ? 'Click to change or remove the item picked on the plan.' : 'Click to change the road width, entrance arch, parks, drainage, street lights and how each layout sits.'}</span>
+            </span>
+            <span className="summary-card-caret" aria-hidden="true"><Icon name="chevron" size={20} /></span>
+          </summary>
+          {layoutList}
+          <SiteFeaturesPanel feats={feats} onChange={setFeats} selected={selected} onSelect={setSelected} onFill={fillRoads} hasRoads={roadParts.some(p => p.roads.length)} />
+          {featureLegend}
+        </details>
+      ) : layoutList}
       {plan && !planOverride && (
         <div className="land3d-legend">
           {plan.plots.some(q => q.highlight && q.color === FOCUS_COLOR) && <span><i style={{ background: FOCUS_COLOR }} />{focusIds.length > 1 ? 'These plots' : 'This plot'}</span>}
@@ -481,15 +508,7 @@ export default function Land3D({ area, unit = 'ACRE', layouts = [], height = 360
           {['UNDER_FOLLOWUP', 'HOLD', 'BOOKED', 'SOLD', 'REGISTERED', 'BLOCKED'].map(st => <span key={st}><i style={{ background: PLOT_COLORS[st] }} />{label(st)}</span>)}
         </div>
       )}
-      {(feats.items.length > 0 || feats.arch) && (
-        <div className="land3d-legend">
-          {feats.items.some(it => it.type === 'park') && <span><i style={{ background: '#a5d47a', border: '1px solid #5d9a3a' }} />Park</span>}
-          {feats.items.some(it => it.type === 'drain') && <span><i style={{ background: '#3d8fd6' }} />Drainage</span>}
-          {feats.items.some(it => it.type === 'light') && <span><i style={{ background: '#ffd23f', borderRadius: '50%' }} />Street light</span>}
-          {feats.arch && <span><i style={{ background: '#c96f3b' }} />Entrance arch {number(archSize(feats.arch).widthFt)} ft wide × {number(archSize(feats.arch).heightFt)} ft high</span>}
-          {strips.length > 0 && <span className="muted">Roads between layouts {number(rwFt)} ft wide</span>}
-        </div>
-      )}
+      {!editable && featureLegend}
       {!compact && <div className="small muted">Shown as a square of the same area with a compound wall and access road for scale; the real boundary may differ.
         {strips.length > 0 && ' Layouts are placed in order, west to east: Vertical starts a new column, Horizontal stacks below the previous layout in the same column. Facing and road sides are worked out from where each layout sits until you change them; the arrow on the plan shows the facing.'}
         {plan && savedOnly && ' Only the plots already saved are drawn. Positions are indicative, not from the approved drawing.'}

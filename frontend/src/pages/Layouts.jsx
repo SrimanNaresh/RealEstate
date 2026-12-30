@@ -43,13 +43,13 @@ export const layoutFields = [
   { name: 'area_unit', label: 'Area unit', type: 'select', options: ['SQFT', 'SQM', 'ACRE', 'CENT', 'GROUND'] },
   { name: 'total_area', label: 'Total area', type: 'number' },
   // No. of layouts: how many equal layouts the total area is split into on the land view (saved with the layout)
-  { name: 'layouts_count', label: 'No. of layouts', type: 'number', min: 1, max: 50, step: 1, placeholder: 'Not split (1)', hint: 'Splits the total area into this many layouts on the land view. Saved with the layout.' },
+  { name: 'layouts_count', label: 'No. of layouts', type: 'number', min: 1, max: 50, step: 1, placeholder: 'Not split (1)' },
   // kept in the form's site_features (with the parks, drains … on the plan), so it is saved and checked with them
-  { name: 'site_features', label: 'Road width (m)', type: 'custom', hint: "Same for all roads in the project. The road area is taken off the total area; the rest is split into plots.",
+  { name: 'site_features', label: 'Road width (m)', type: 'custom',
     render: (v, set, values, setValues) => <RoadWidthM value={v} projectId={values.project_id} setValues={setValues} /> },
   { name: 'facing', label: 'Facing', type: 'select', options: [['N', 'North'], ['E', 'East'], ['S', 'South'], ['W', 'West']].map(([value, label]) => ({ value, label })),
-    placeholder: 'Auto (from where it sits)', hint: 'Leave blank to work it out from where the layout sits on the land.', show: v => !(Number(v.layouts_count) > 1) },
-  { name: 'road_sides', label: 'Roads on sides', type: 'custom', hint: 'Sides of this layout a road connects to. Leave all off to work them out from where it sits.',
+    placeholder: 'Auto (from where it sits)', show: v => !(Number(v.layouts_count) > 1) },
+  { name: 'road_sides', label: 'Roads on sides', type: 'custom',
     render: (v, set) => <RoadSides value={v} onChange={set} label="Roads on sides of this layout" />, show: v => !(Number(v.layouts_count) > 1) },
 ];
 
@@ -63,34 +63,28 @@ function AutoLayoutCode({ value, onChange, projectId }) {
 }
 
 /**
- * Total area box on the New layout form: filled from the area the project still has free (its whole area for the
- * first layout), in the chosen unit. It follows project / unit changes until the user types their own value.
+ * Total area box on the New layout form, read-only: the area the project still has free (its whole area for the
+ * first layout), in the chosen unit. Empty, with the reason, when the project has none.
  */
 function ProjectTotalArea({ value, onChange, projectId, unit }) {
-  const { data: p } = useAsync(() => (projectId ? api.get(`/projects/${projectId}`) : Promise.resolve(null)), [projectId]);
-  const auto = useRef(null); // the value we filled in last
-  useEffect(() => {
-    const free = p?.area?.remaining_sqft;
-    if (!(free > 0)) return;
-    const isAuto = value === null || value === undefined || value === '' || value === auto.current;
-    if (!isAuto) return;
-    const v = Number((free / (SQFT_PER_UNIT[String(unit || 'SQFT').toUpperCase()] ?? 1)).toFixed(4));
-    auto.current = v;
-    onChange(v);
-  }, [p, unit]); // eslint-disable-line react-hooks/exhaustive-deps
+  const { data } = useAsync(() => (projectId ? api.get(`/projects/${projectId}`) : Promise.resolve(null)), [projectId]);
+  const p = data && String(data.id).toLowerCase() === String(projectId).toLowerCase() ? data : null; // not the project chosen before
+  const free = p?.area?.remaining_sqft;
+  const area = free > 0 ? Number((free / (SQFT_PER_UNIT[String(unit || 'SQFT').toUpperCase()] ?? 1)).toFixed(4)) : null;
+  useEffect(() => { if ((value ?? null) !== area) onChange(area); }, [area, value]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
-    <input type="number" inputMode="decimal" className="input" value={value ?? ''} min={0} step="any"
-      onChange={e => onChange(e.target.value === '' ? null : Number(e.target.value))} />
+    <input className="input" readOnly value={value ?? ''} aria-label="Total area" title="Filled from the land the project still has free"
+      placeholder={!projectId ? 'Choose a project first' : !p ? 'Loading…' : free === null || free === undefined ? 'The project has no total area' : 'No land left in this project'} />
   );
 }
 
 const newLayoutFields = layoutFields.map(f => {
   if (f.name === 'layout_code') return {
-    ...f, required: false, type: 'custom', hint: 'Leave blank to generate it automatically.',
+    ...f, required: false, type: 'custom',
     render: (v, set, values) => <AutoLayoutCode value={v} onChange={set} projectId={values.project_id} />,
   };
   if (f.name === 'total_area') return {
-    ...f, type: 'custom', hint: "Filled from the project's free area; you can change it.",
+    ...f, type: 'custom',
     render: (v, set, values) => <ProjectTotalArea value={v} onChange={set} projectId={values.project_id} unit={values.area_unit} />,
   };
   return f;
@@ -173,7 +167,7 @@ export function LayoutEdit() {
   const back = `/layouts/${id}`;
   return (
     <>
-      <PageHead crumb={<><Link to="/layouts">Layouts</Link> / <Link to={back}>{l.name}</Link></>} title="Edit layout" sub={`${l.layout_code} · ${l.project_name}`} inline />
+      <PageHead crumb={<><Link to="/layouts">Layouts</Link> / <Link to={back}>{l.name}</Link></>} title="Edit layout" sub={`${l.layout_code} · ${l.project_name}`} />
       <FormPage fields={layoutFields} initial={l} submitLabel="Save changes" onCancel={() => nav(back)} summary={v => <LayoutFormCheck values={v} layoutId={id} quiet />}
         side={(v, setValues) => <LayoutFormLand3D values={v} layoutId={id} setValues={setValues} compact />}
         onSubmit={async v => { await api.put(`/layouts/${id}`, await withSaleable(v, l)); clearOptionsCache(); toast('Saved', 'success'); nav(back, { replace: true }); }} />

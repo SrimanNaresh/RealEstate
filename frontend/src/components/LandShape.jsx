@@ -24,10 +24,10 @@ const roadSet = v => new Set(String(v || '').toUpperCase().split(/[^NESW]+/).fil
 
 /**
  * Project form field: "Total area only" or "Four sides". With four sides (and the unit, and the diagonal if known)
- * the land's area is worked out and put in Total area; the area unit (of Total area, either way) is picked beside them. A small drawing shows the shape as it is typed.
+ * the land's area is worked out and put in Total area; the area unit is picked only with Total area only; four sides keep the unit already picked, else Acre. A small drawing shows the shape as it is typed.
  * dates [{name, label}]: the form's date fields shown beside the diagonal (with four sides only), to fill that row.
  */
-export function LandSidesInput({ value, onChange, values, setValues, dates = [] }) {
+export function LandSidesInput({ value, onChange, values, setValues, dates = [], label = 'Land measurement' }) {
   const shape = readShape(value);
   const on = !!shape;
   const solved = on ? solveShape(shape) : null;
@@ -39,8 +39,6 @@ export function LandSidesInput({ value, onChange, values, setValues, dates = [] 
     const r = solveShape(next);
     if (r.ok) setValues(s => ({ ...s, land_shape: next, total_area: areaIn(r, areaUnit), area_unit: areaUnit }));
   };
-  // four sides: the worked-out area is shown in the new unit; a typed total area is left as typed
-  const changeAreaUnit = au => setValues(s => ({ ...s, area_unit: au, ...(solved?.ok ? { total_area: areaIn(solved, au) } : {}) }));
   const [full, setFull] = useState(false);
   const box = (k, label, hint) => (
     <label className="land-side">
@@ -55,24 +53,34 @@ export function LandSidesInput({ value, onChange, values, setValues, dates = [] 
   const typed = on && ['n', 'e', 's', 'w', 'd'].some(k => shape[k] > 0);
   return (
     <div className="land-sides">
+      <div className="land-sides-top">
+      <div>
+      <label>{label}{!on && <span className="req"> *</span>}</label>
       <div className="land-sides-head">
         <div className="land3d-seg" role="group" aria-label="How the land is measured">
           <button type="button" className={`btn sm ${!on ? 'primary' : ''}`} aria-pressed={!on} onClick={() => onChange(null)}>Total area only</button>
           <button type="button" className={`btn sm ${on ? 'primary' : ''}`} aria-pressed={on} onClick={() => { if (!on) onChange({ unit: 'FT' }); }}>Four sides (N, E, S, W)</button>
         </div>
-        <select className="input" aria-label="Area unit" title="Area unit" value={areaUnit} onChange={e => changeAreaUnit(e.target.value)}>
+        {!on && <select className="input" aria-label="Area unit" title="Area unit" value={SQFT_PER_UNIT[values.area_unit] ? values.area_unit : ''} onChange={e => setValues(s => ({ ...s, area_unit: e.target.value || null }))}>
+          <option value="">Select</option>
           {AREA_UNITS.map(([k, name]) => <option key={k} value={k}>{name}</option>)}
-        </select>
+        </select>}
+      </div>
+      </div>
+      {/* the four sides right beside the buttons, as they go round the land */}
+      {on && (
+        <div className="land-sides-fields four">
+          {box('n', 'North', '(top)')}
+          {box('e', 'East', '(right)')}
+          {box('s', 'South', '(bottom)')}
+          {box('w', 'West', '(left)')}
+        </div>
+      )}
       </div>
       {on && (
         <div className="land-sides-body">
-          <div className="land-sides-fields">
-            {/* the four sides in one row, as they go round the land */}
-            {box('n', 'North', '(top)')}
-            {box('e', 'East', '(right)')}
-            {box('s', 'South', '(bottom)')}
-            {box('w', 'West', '(left)')}
-            {/* then the unit and the diagonal */}
+          <div className="land-sides-fields rest">
+            {/* then the unit, the diagonal and the dates */}
             <label className="land-side">
               <span className="land-side-label">Side unit</span>
               <select className="input" value={shape.unit} onChange={e => change({ unit: e.target.value })}>
@@ -86,16 +94,16 @@ export function LandSidesInput({ value, onChange, values, setValues, dates = [] 
                 <input type="date" className="input" value={dateOnly(values[f.name])} onChange={e => setValues(s => ({ ...s, [f.name]: e.target.value || null }))} />
               </label>
             ))}
-            <div className={`land-sides-result${solved?.ok ? ' ok' : typed && solved?.error ? ' bad' : ''}`}>
-              {solved?.ok
+            {(solved?.ok || (typed && solved?.error)) && <div className={`land-sides-result ${solved.ok ? 'ok' : 'bad'}`}>
+              <div>{solved?.ok
                 ? <>Area <strong>{number(r2(solved.area))} sq.{unit.short}</strong>{shape.unit === 'M' && <> ({number(Math.round(solved.sqft))} sq.ft)</>} · {number(r2(cents(solved.sqft)))} cents. <strong>Total area</strong>: <strong>{areaIn(solved, areaUnit).toLocaleString('en-IN', { maximumFractionDigits: 4 })} {AREA_UNITS.find(([k]) => k === areaUnit)[1]}</strong>.
                   {!solved.exact && <span className="muted"> Without the diagonal the shape is the best fit for these sides; enter it for the exact shape.</span>}</>
-                : typed ? solved?.error : 'Enter the four sides as measured (the diagonal if you have it); the area is worked out from them.'}
-            </div>
+                : solved.error}</div>
+            </div>}
           </div>
           {solved?.ok && (
             <button type="button" className="land-sides-thumb" title="Open the full page preview" onClick={() => setFull(true)}>
-              <LandShapeThumb solved={solved} roadSides={values.road_sides} entrance={values.entrance_side} height={190} />
+              <LandShapeThumb solved={solved} roadSides={values.road_sides} entrance={values.entrance_side} height={140} />
               <span className="land-sides-thumb-open">⛶ Full page preview</span>
             </button>
           )}

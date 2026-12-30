@@ -2,7 +2,7 @@
 import { conflict, unprocessable } from '../utils/errors.js';
 import { round4 } from '../utils/money.js';
 import { SQFT_PER_UNIT, assertPlotsFitLayout } from './area.js';
-import { isSplit } from './plotNumbers.js';
+import { isSplit, partOf } from './plotNumbers.js';
 
 const walkSqft = part => (part?.walk?.at || []).reduce((s, q) => s + q[2] * q[3], 0);
 
@@ -62,4 +62,26 @@ export async function addPlannedPlots(tx, { tenantId, userId, layout: l, part, a
   plan.placed = { ...plan.placed, [part]: next };
   await tx.exec('UPDATE layouts SET plot_plan=@pp, updated_at=SYSUTCDATETIME(), updated_by=@u WHERE id=@l AND tenant_id=@t', { pp: JSON.stringify(plan), u: userId, l: l.id, t: tenantId });
   return { created: plots.length, resized: resize.length, before: resize.map(p => old.get(p.id.toLowerCase())) };
+}
+
+/**
+ * Re-split: removes the saved plots of one part of a layout, with their own history, so new ones can take their place (addPlannedPlots).
+ * Run inside the same transaction. ids: the plots the user saw and agreed to replace; anything else there now is an error.
+ * findLocked(): plots of the layout in use (booked, held, linked …), read once the plots are locked against new bookings.
+ * Only Available plots go: one blocked, followed up or not for sale was set so by someone. Returns the plots removed.
+ */
+export async function removePartPlots(tx, { tenantId, layout: l, part, ids, findLocked }) {
+  const all = await tx.query('SELECT * FROM plots WITH (UPDLOCK, HOLDLOCK) WHERE layout_id=@l AND tenant_id=@t', { l: l.id, t: tenantId });
+  const mine = isSplit(l) ? all.filter(p => partOf(p) === part) : all, seen = new Set(ids.map(x => x.toLowerCase()));
+  if (mine.length !== seen.size || mine.some(p => !seen.has(p.id.toLowerCase()))) throw conflict('The saved plots of this layout have changed. Reload the page to see the latest plots before splitting it again.');
+  const used = new Set((await findLocked()).map(x => x.id.toLowerCase())), held = mine.filter(p => p.status !== 'AVAILABLE' || used.has(p.id.toLowerCase()));
+  if (held.length) {
+    const nos = held.map(p => p.site_number);
+    throw unprocessable(`This layout cannot be split again: plot ${nos.slice(0, 12).join(', ')}${nos.length > 12 ? '…' : ''} ${nos.length === 1 ? 'is' : 'are'} not Available, or linked to a booking, enquiry, visit, map or document.`);
+  }
+  for (let i = 0; i < mine.length; i += 500) {
+    const some = mine.slice(i, i + 500), params = Object.fromEntries(some.map((p, j) => [`i${j}`, p.id])), list = some.map((_, j) => `@i${j}`).join(',');
+    await tx.exec(`DELETE FROM plot_status_history WHERE plot_id IN (${list}); DELETE FROM plot_price_history WHERE plot_id IN (${list}); DELETE FROM plots WHERE id IN (${list})`, params);
+  }
+  return mine;
 }

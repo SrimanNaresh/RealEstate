@@ -6,7 +6,6 @@ import DataTable from '../components/DataTable.jsx';
 import DocumentsPanel from '../components/DocumentsPanel.jsx';
 import PlotMap, { Legend } from '../components/PlotMap.jsx';
 import { LayoutLand } from '../components/Land3D.jsx';
-import { LayoutAreaCard } from '../components/AreaCapacity.jsx';
 import { Badge, ConfirmModal, DL, ErrorBox, Field, Kpi, Loading, Modal, PageHead, SimpleTable, Spinner, Tabs, useAsync, useToast } from '../components/ui.jsx';
 import { PLOT_STATUS, date, dateTime, label, money0, number } from '../lib/format.js';
 import { PlotQuickActions } from './Plots.jsx';
@@ -32,23 +31,22 @@ export default function LayoutDetail() {
       <PageHead crumb={<><Link to="/layouts">Layouts</Link> / <Link to={`/projects/${l.project_id}`}>{l.project_name}</Link></>} title={l.name}
         sub={<>{l.layout_code} · <Badge value={l.status} />{l.published_at && <span className="muted"> · published {date(l.published_at)}</span>}</>}>
         {w && can('layouts.edit') && <Link className="btn" to={`/layouts/${id}/edit`}>Edit</Link>}
+        {w && can('plots.create') && l.status !== 'ARCHIVED' && <Link className="btn primary" to={`/plots/new?layout_id=${id}`}>Add plot</Link>}
         {w && can('layouts.edit', 'layouts.create') && <button className="btn" onClick={() => setUpload(true)}>{l.versions.length ? 'Upload new version' : 'Upload layout plan'}</button>}
         {w && can('layouts.approve', 'layouts.admin') && draft && <button className="btn primary" onClick={() => setPublish(draft)}>Publish v{draft.version_no}</button>}
       </PageHead>
-      {!l.versions.length && <div className="alert info">Step 1: upload the approved layout plan (PDF/JPG/PNG). Step 2: add plots (or import from Excel). Step 3: draw each plot boundary on the plan. Step 4: publish.</div>}
       {l.status !== 'PUBLISHED' && l.versions.length > 0 && <div className="alert warn">This layout is not published yet — plots cannot be booked until it is.</div>}
-      <div className="kpis mb">
+      {total > 0 && <div className="kpis mb">
         <Kpi label="Plots" value={total} />
         {l.plot_summary.map(s => <Kpi key={s.status} label={label(s.status)} value={s.count} />)}
-      </div>
-      <LayoutAreaCard area={l.area} />
+      </div>}
       <Tabs value={tab} onChange={setTab} tabs={[
         { key: 'map', label: 'Plot map' }, draft && can('layouts.edit') && { key: 'mapping', label: `Map boundaries (v${draft.version_no})` },
         { key: 'land', label: 'Land' }, { key: 'plots', label: 'Plots', count: total }, { key: 'versions', label: 'Versions', count: l.versions.length }, { key: 'info', label: 'Details' }, { key: 'documents', label: 'Documents' },
       ]} />
-      {tab === 'map' && <MapView layout={l} />}
+      {tab === 'map' && l.versions.length > 0 && <MapView layout={l} />}
       {/* until a plan is uploaded there is no plot map: show the land to plan on instead */}
-      {(tab === 'land' || (tab === 'map' && !l.versions.length)) && <div className={tab === 'map' ? 'mt' : ''}><LayoutLand projectId={l.project_id} layoutId={id} /></div>}
+      {(tab === 'land' || (tab === 'map' && !l.versions.length)) && <LayoutLand projectId={l.project_id} layoutId={id} />}
       {tab === 'mapping' && draft && <MappingEditor layout={l} version={draft} onSaved={bump} />}
       {tab === 'plots' && <LayoutPlots layout={l} onChange={bump} />}
       {tab === 'versions' && (

@@ -141,13 +141,11 @@ export function Kpi({ label: l, value, sub, onClick }) {
   );
 }
 
-/** inline: breadcrumb, title and sub on one line (Layouts / name / Edit layout · code · project). */
-export function PageHead({ title, sub, crumb, children, inline = false }) {
+/** Page heading: breadcrumb, title and sub on one line, wrapping where there is no room (Layouts / name / Edit layout · code · project). */
+export function PageHead({ title, sub, crumb, children }) {
   return (
     <div className="page-head">
-      {inline
-        ? <div className="page-head-inline">{crumb && <span className="breadcrumb">{crumb}</span>}{crumb && <span className="sep">/</span>}<h1>{title}</h1>{sub && <span className="sub">· {sub}</span>}</div>
-        : <div>{crumb && <div className="breadcrumb">{crumb}</div>}<h1>{title}</h1>{sub && <div className="sub">{sub}</div>}</div>}
+      <div className="page-head-inline">{crumb && <span className="breadcrumb">{crumb}</span>}{crumb && <span className="sep">/</span>}<h1>{title}</h1>{sub && <span className="sub">· {sub}</span>}</div>
       {children && <div className="actions">{children}</div>}
     </div>
   );

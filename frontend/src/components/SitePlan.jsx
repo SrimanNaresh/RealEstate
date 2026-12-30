@@ -3,6 +3,7 @@
 // Takes the same inputs as LandScene (fractions of the land's side, x: west → east, z: north → south).
 import { useEffect, useRef, useState } from 'react';
 import { DEFAULT_ROAD_FT, archAtGate, archSize, gatePoint, itemBox, parkSqft, SQFT_PER_CENT, WALK_COLOR, roadStrip } from '../lib/siteFeatures.js';
+import { arrowPoints, facingArrow, plotSide } from '../lib/plotPlan.js';
 
 const U = 1000; // the land's side in drawing units
 const PAD = 50, MAIN = 70; // margin round the land; extra room on a side with a road
@@ -27,6 +28,11 @@ const CARS = ['#c0392b', '#2e86c1', '#f4f6f7', '#7f8c8d', '#1b4f72'];
 
 export function rng(seed) { let s = seed >>> 0 || 1; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+/** Name label of a layout: its text size, width and middle height; at the bottom of a layout divided into plots. */
+const nameTag = (a, y0, w, h) => {
+  const fs = clamp(Math.min(w / 8, h / 5, 28, (w * 0.92 - 14) / (a.label.length * 0.6)), 6, 28); // fits inside the layout
+  return { fs, tw: a.label.length * fs * 0.6 + 14, cy: a.plotted ? y0 + h - fs * 1.4 : y0 + h / 2 };
+};
 const fmt = n => (Math.round(n * 10) / 10).toLocaleString('en-IN');
 
 export function Tree({ x, y, r }) {
@@ -120,6 +126,11 @@ export default function SitePlan({ sideFt, areas = [], plan = null, free = null,
   const unitsPerFt = U / sideFt;
   const roads = plan?.roads || [];
   const plots = plan?.plots || [];
+  // the layout names drawn over the plots, which the arrows keep clear of
+  const tags = areas.filter(x => x.plotted && x.label).map(x => {
+    const x0 = x.x0 * U, y0 = x.z0 * U, w = x.x1 * U - x0, t = nameTag(x, y0, w, x.z1 * U - y0), cx = x0 + w / 2;
+    return { x0: cx - t.tw / 2, x1: cx + t.tw / 2, y0: t.cy - t.fs * 0.85, y1: t.cy + t.fs * 0.85 };
+  });
   const drainStrips = plan?.drains || [], openSpaces = plan?.open || [];
   const r1 = rng(97);
   const halfRoad = ((features?.roadWidthFt || DEFAULT_ROAD_FT) / 2) * unitsPerFt; // each layout keeps half the road between it and its neighbour
@@ -326,7 +337,7 @@ export default function SitePlan({ sideFt, areas = [], plan = null, free = null,
               {p.tint && !p.highlight && <rect x={x0} y={y0} width={w} height={h} fill={p.tint} opacity={p.tintOpacity ?? 0.5} />}
               {p.highlight && <rect x={x0 + 1.5} y={y0 + 1.5} width={w - 3} height={h - 3} fill={p.color || '#e8710a'} stroke="#ffb703" strokeWidth="3" />}
               {FRONT[p.facing] && (() => { // the plot's front, on its road: green for North / East (preferred), amber otherwise
-                const t = clamp(Math.min(w, h) * 0.13, 2, 9), side = FRONT[p.facing];
+                const t = clamp(Math.min(w, h) * 0.13, 2, 9), own = plotSide(p), side = ROT[own] === undefined ? FRONT[p.facing] : own;
                 const r = { N: [x0, y0, w, t], S: [x0, y0 + h - t, w, t], W: [x0, y0, t, h], E: [x0 + w - t, y0, t, h] }[side];
                 return <rect x={r[0]} y={r[1]} width={r[2]} height={r[3]} fill={side === 'N' || side === 'E' ? '#1a7f37' : '#c69026'} opacity={p.ghost ? 0.6 : 0.95} />;
               })()}
@@ -338,6 +349,15 @@ export default function SitePlan({ sideFt, areas = [], plan = null, free = null,
                 <text x={x0 + w / 2} y={y0 + h / 2 + nfs * 0.62} fontSize={dfs} fill={ink} textAnchor="middle" dominantBaseline="middle">
                   {p.size}{p.facingShort ? ` · ${p.facingShort}` : ''}</text>
               )}
+              {(() => { // an arrow pointing to the road or direction the plot faces
+                const side = plotSide(p), sized = p.size && dfs >= 4, half = nfs >= 4 ? nfs * 0.5 : 0;
+                const tag = tags.find(t => t.x0 < x0 + w && t.x1 > x0 && t.y0 < y0 + h && t.y1 > y0 + h * 0.75);
+                const fit = lift => facingArrow(side, w, h, h / 2 - half - (sized ? dfs * 0.7 : 0), h / 2 - (sized ? nfs * 0.62 + dfs * 0.55 : half), clamp(Math.min(w, h) * 0.13, 2, 9), lift);
+                const above = tag && fit(y0 + h - tag.y0), ar = above?.s >= 4 ? above : fit(0); // no room above the name: at the edge as usual
+                if (!ar || ar.s < 2.5) return null;
+                return <path className="plot-arrow" data-facing={side} transform={`translate(${x0 + ar.x} ${y0 + ar.y}) rotate(${ar.deg})`} d={`M${arrowPoints(ar.s).map(q => q.join(' ')).join(' L')} Z`}
+                  fill={p.highlight || solid ? '#fff' : side.includes('N') || side === 'E' ? '#1a7f37' : '#b26a00'} stroke={p.highlight || solid ? '#5a2d00' : '#fff'} strokeWidth={Math.max(0.8, ar.s / 10)} strokeLinejoin="round" />;
+              })()}
             </g>
           );
         })}
@@ -394,8 +414,7 @@ export default function SitePlan({ sideFt, areas = [], plan = null, free = null,
         {areas.map((a, i) => {
           const x0 = P(a.x0), y0 = P(a.z0), w = P(a.x1) - x0, h = P(a.z1) - y0;
           if (w < 1 || h < 1) return null;
-          const fs = clamp(Math.min(w / 8, h / 5, 28, (w * 0.92 - 14) / (a.label.length * 0.6)), 6, 28), tw = a.label.length * fs * 0.6 + 14; // fits inside the layout
-          const cy = a.plotted ? y0 + h - fs * 1.4 : y0 + h / 2;
+          const { fs, tw, cy } = nameTag(a, y0, w, h);
           const lines = a.plotted ? [] : [
             [a.sub, a.facing && `Faces ${SIDE_NAME[a.facing]}`].filter(Boolean).join(' · '),
             a.roads && `Road on ${a.roads.length ? a.roads.map(k => SIDE_NAME[k]).join(', ') : 'no side'}`,

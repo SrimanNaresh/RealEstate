@@ -11,7 +11,7 @@ import { paginate, sortClause, Where } from '../utils/query.js';
 import { maybeExport } from '../utils/export.js';
 import { setPlotStatus, getSetting, ensureOwned, saleStatusSql } from '../services/common.js';
 import { round4 } from '../utils/money.js';
-import { addPlannedPlots } from '../services/plotPlan.js';
+import { addPlannedPlots, removePartPlots } from '../services/plotPlan.js';
 import { SQFT_PER_UNIT, assertPlotsFitLayout, layoutArea } from '../services/area.js';
 import { isSplit, nextPlotNumber, partOf, plotLabel } from '../services/plotNumbers.js';
 
@@ -430,6 +430,7 @@ const plannedPart = z.object({
     site_number: z.string().trim().min(1).max(30), length_ft: ft.positive(), width_ft: ft.positive(), area_sqft: zs.nonNeg(), area_unit: zs.enumOpt(['SQFT', 'CENT']),
     facing: zs.enumOpt(FACINGS), road_width_ft: zs.nonNeg(), standard_rate: zs.reqNonNeg(),
   })).max(1000),
+  resplit: z.array(zs.reqUuid()).min(1).max(5000).optional(), // the saved plots of this part, all replaced by `plots`
   // saved plots that take a new size
   resize: z.array(z.object({ id: zs.reqUuid(), length_ft: ft.positive(), width_ft: ft.positive(), area_sqft: zs.nonNeg(), area_unit: zs.enumOpt(['SQFT', 'CENT']) })).max(1000).default([]),
 });
@@ -445,23 +446,26 @@ r.post('/layouts/:id/planned-plots', requirePerm('plots.create'), ah(async (req,
     if (dup !== undefined) throw badRequest(`Plot number ${dup} is used twice in the same layout`);
   }
   if (twice(b.parts.map(x => x.layout_part)) !== undefined) throw badRequest('A layout is listed twice');
-  const replan = b.parts.some(x => x.replan);
+  const replan = b.parts.some(x => x.replan), resplit = b.parts.flatMap(x => x.resplit || []);
+  if (b.parts.some(x => x.resplit && (!x.plots.length || x.resize.length))) throw badRequest('Splitting a layout again needs its new plots, and cannot resize the ones it replaces');
   if (!allPlots.length && !allResize.length && !replan) throw badRequest('There are no plots to save');
   if (allPlots.length > 5000) throw badRequest('At most 5,000 plots can be saved at once');
   if (twice(allResize.map(p => p.id)) !== undefined) throw badRequest('A saved plot is listed twice');
-  if ((allResize.length || replan) && !req.perms.has('plots.edit') && !req.perms.has('plots.admin')) throw forbidden('You do not have permission to change saved plots');
-  if (allPlots.length) await checkLimit(req, 'plots', allPlots.length);
+  if ((allResize.length || replan || resplit.length) && !req.perms.has('plots.edit') && !req.perms.has('plots.admin')) throw forbidden('You do not have permission to change saved plots');
+  if (allPlots.length > resplit.length) await checkLimit(req, 'plots', allPlots.length - resplit.length);
   const parts = b.parts.map(x => ({ ...x, plots: x.plots.map(p => ({ ...p, area_sqft: resolveArea(p) })), resize: x.resize.map(p => ({ ...p, area_sqft: resolveArea(p) })) }));
   const done = await withTx(async tx => {
-    const locked = allResize.length ? (await lockedPlots(tx, l.id)).map(x => x.id) : [], res = [];
+    const locked = allResize.length ? (await lockedPlots(tx, l.id)).map(x => x.id) : [], res = [], removed = [];
+    // every part's old plots go before any new ones come, so their area is free
+    for (const x of parts) removed.push(x.resplit ? await removePartPlots(tx, { tenantId: req.tenantId, layout: l, part: x.layout_part, ids: x.resplit, findLocked: () => lockedPlots(tx, l.id) }) : []);
     for (const x of parts) res.push(await addPlannedPlots(tx, { tenantId: req.tenantId, userId: req.user.id, layout: l, part: x.layout_part, area: x.area, placed: x.placed, walk: x.walk || null, plots: x.plots, resize: x.resize, locked }));
-    return res;
+    return res.map((x, i) => ({ ...x, removed: removed[i] }));
   });
   for (const [i, x] of parts.entries()) {
-    await audit(req, 'CREATE_PLOTS', 'layout', l.id, null, { plots: x.plots.map(p => p.site_number), layout_part: x.layout_part, resized: x.resize, ...(x.walk ? { walkway_ft: x.walk.ft } : {}) });
+    await audit(req, x.resplit ? 'RESPLIT' : 'CREATE_PLOTS', 'layout', l.id, x.resplit ? { plots: done[i].removed } : null, { plots: x.plots.map(p => p.site_number), layout_part: x.layout_part, resized: x.resize, ...(x.walk ? { walkway_ft: x.walk.ft } : {}) });
     for (const p of done[i].before) await audit(req, 'UPDATE', 'plot', p.id, p, x.resize.find(y => y.id.toLowerCase() === p.id.toLowerCase()));
   }
-  const out = { created: allPlots.length, resized: allResize.length };
+  const out = { created: allPlots.length, resized: allResize.length, replaced: resplit.length };
   res.status(201).json(out);
 }));
 

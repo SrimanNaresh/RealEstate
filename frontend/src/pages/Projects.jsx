@@ -5,15 +5,27 @@ import { useAuth } from '../lib/auth.jsx';
 import DataTable from '../components/DataTable.jsx';
 import DocumentsPanel from '../components/DocumentsPanel.jsx';
 import { FormPage, clearOptionsCache } from '../components/Form.jsx';
-import { Badge, ConfirmModal, DL, ErrorBox, Kpi, Loading, PageHead, SimpleTable, Tabs, useAsync, useToast } from '../components/ui.jsx';
-import { ProjectAreaCard } from '../components/AreaCapacity.jsx';
+import { Badge, ConfirmModal, DL, ErrorBox, Loading, PageHead, SimpleTable, Tabs, useAsync, useToast } from '../components/ui.jsx';
 import RoadSides from '../components/RoadSides.jsx';
 import { Icon } from '../components/Shell.jsx';
 import Land3D from '../components/Land3D.jsx';
 import { LandShapeView, LandSidesInput } from '../components/LandShape.jsx';
 import { SIDE_UNITS, readShape, shapeForSave, solveShape } from '../lib/landShape.js';
 import { readFeatures } from '../lib/siteFeatures.js';
-import { PLOT_COLORS, PROJECT_STATUS, compactMoney, date, label, number } from '../lib/format.js';
+import { dateOnly, PLOT_COLORS, PROJECT_STATUS, compactMoney, date, label, number } from '../lib/format.js';
+
+/** The parent deed's date, shown by two fields: Registration year and the registration date. Picking it in either fills both; the year is saved from it. */
+function DeedDate({ label, values, setValues, savedYear }) {
+  const day = dateOnly(values.parent_registration_date), year = values.parent_registration_year;
+  const change = e => { const d = e.target.value || null; setValues(s => ({ ...s, parent_registration_date: d, parent_registration_year: d ? Number(d.slice(0, 4)) : null })); };
+  return (
+    <>
+      <input type="date" className="input" aria-label={label} min="1800-01-01" value={day} onChange={change} />
+      {/* a record saved with a year only, or with another year than the date's */}
+      {savedYear && year && String(year) !== day.slice(0, 4) && <span className="hint">Saved year: {year}. Pick the full date to replace it.</span>}
+    </>
+  );
+}
 
 const opts = list => list.map(([value, label]) => ({ value, label }));
 const SIDES = [['N', 'North'], ['E', 'East'], ['S', 'South'], ['W', 'West']];
@@ -22,34 +34,32 @@ const sidesOf = v => String(v || '').split(',').filter(Boolean);
 const PROJECT_DATES = [{ name: 'commencement_date', label: 'Commencement date' }, { name: 'expected_completion_date', label: 'Expected completion date' }];
 
 export const projectFields = [
-  { type: 'heading', name: '_basic', label: 'Project', hint: 'identity, category, land extent and project lifecycle' },
+  { type: 'heading', name: '_basic', icon: 'building', label: 'Project', hint: 'identity, category, land extent and project lifecycle' },
   { name: 'project_code', label: 'Project code', required: true, max: 30 },
   { name: 'name', label: 'Project name', required: true, max: 200, placeholder: 'Enter a clear project name' },
   { name: 'project_type', label: 'Project type', type: 'select', required: true,
     options: opts([['Residential plots', 'Residential plots'], ['Villa plots', 'Villa plots'], ['Farm land', 'Farm land'], ['Commercial plots', 'Commercial plots'], ['Mixed', 'Mixed use']]) },
   { name: 'status', label: 'Project status', type: 'select', options: PROJECT_STATUS, required: true },
-  { name: 'land_shape', label: 'Land measurement', type: 'custom', wide: true,
-    hint: 'Choose total area or enter all four boundary sides. The application calculates the area when the measurements are valid.',
+  { name: 'land_shape', label: 'Land measurement', type: 'custom', wide: true, ownLabel: true, row: 'land',
     render: (v, set, values, setValues) => <LandSidesInput value={v} onChange={set} values={values} setValues={setValues} dates={PROJECT_DATES} /> },
-  { name: 'total_area', label: 'Total land area', type: 'number', required: true, min: 0.0001, step: '0.0001',
+  // picked beside the land measurement buttons
+  { name: 'area_unit', label: 'Area unit', type: 'custom', hidden: true, required: v => !readShape(v.land_shape) },
+  { name: 'total_area', label: 'Total land area', type: 'number', row: 'land', required: true, min: 0.0001, step: '0.0001',
     hint: 'Required when “Total area only” is selected.', show: v => !readShape(v.land_shape) },
-  ...PROJECT_DATES.map(f => ({ ...f, type: 'date', show: v => !readShape(v.land_shape) })),
+  ...PROJECT_DATES.map(f => ({ ...f, type: 'date', row: 'land', show: v => !readShape(v.land_shape) })),
   { name: 'description', label: 'Project description / notes', type: 'textarea', max: 1000 },
 
-  { type: 'heading', name: '_location', label: 'Location', hint: 'physical site address and road access' },
-  { name: 'location', label: 'Site address / location', required: true, full: true, max: 300,
+  { type: 'heading', name: '_location', icon: 'place', label: 'Location', hint: 'physical site address and road access' },
+  { name: 'location', label: 'Site address / location', required: true, max: 300,
     placeholder: 'Door / street / locality or a clear site address' },
   { name: 'landmark', label: 'Nearby landmark', max: 200, placeholder: 'Nearby bus stop, road or landmark' },
-  { name: 'pincode', label: 'PIN code', max: 6, placeholder: '6-digit PIN code', hint: 'Enter the six-digit postal PIN code.' },
+  { name: 'pincode', label: 'PIN code', max: 6, placeholder: '6-digit PIN code' },
+  { name: 'entrance_side', label: 'Main entrance / gate side', type: 'select',
+    options: [{ value: 'AUTO', label: 'Automatic – use the first road side' }, ...SIDES.map(([value, name]) => ({ value, label: `${name} side` }))] },
   { name: 'road_sides', label: 'Roads touching the land', type: 'custom', full: true,
-    hint: 'Select every boundary side that directly touches a road.',
     render: (v, set) => <RoadSides value={v} onChange={set} /> },
-  { name: 'entrance_side', label: 'Main entrance / gate side', type: 'select', full: true,
-    options: [{ value: 'AUTO', label: 'Automatic – use the first road side' }, ...SIDES.map(([value, name]) => ({ value, label: `${name} side` }))],
-    placeholder: 'Choose entrance side',
-    hint: 'Choose the side where the main gate is planned. The selected side should have road access.' },
 
-  { type: 'heading', name: '_revenue', label: 'Revenue details', hint: 'Tamil Nadu revenue-record details as shown in Patta, Chitta and survey records' },
+  { type: 'heading', name: '_revenue', icon: 'file', label: 'Revenue details', hint: 'Tamil Nadu revenue-record details as shown in Patta, Chitta and survey records' },
   { name: 'state', label: 'State', required: true, max: 100, placeholder: 'Tamil Nadu' },
   { name: 'district', label: 'Revenue district', required: true, max: 100 },
   { name: 'town', label: 'Taluk', required: true, max: 100 },
@@ -61,17 +71,15 @@ export const projectFields = [
     hint: 'Applicable mainly to town survey records.', show: v => v.survey_type === 'TS' },
   { name: 'land_classification', label: 'Land classification', type: 'select',
     options: opts([['DRY', 'Dry (Punjai)'], ['WET', 'Wet (Nanjai)'], ['MANAVARI', 'Rain-fed (Manavari)'], ['NATHAM', 'Natham'], ['OTHER', 'Other']]) },
-  { name: 'survey_numbers', label: 'Survey / sub-division numbers', required: true, full: true, max: 500,
-    placeholder: 'e.g. 241/3, 241/4A, 242/1B',
-    hint: 'Separate multiple survey and subdivision numbers with commas.' },
-  { name: 'patta_numbers', label: 'Patta number(s)', full: true, max: 500,
-    placeholder: 'e.g. 1123, 1456',
-    hint: 'Separate multiple Patta numbers with commas.' },
+  { name: 'survey_numbers', label: 'Survey / sub-division numbers', required: true, max: 500,
+    placeholder: 'e.g. 241/3, 241/4A, 242/1B' },
+  { name: 'patta_numbers', label: 'Patta number(s)', max: 500,
+    placeholder: 'e.g. 1123, 1456' },
 
-  { type: 'heading', name: '_approval', label: 'Approvals', hint: 'planning permission, land conversion and RERA applicability' },
+  { type: 'heading', name: '_approval', icon: 'stamp', label: 'Approvals', hint: 'planning permission, land conversion and RERA applicability' },
   { name: 'approval_status', label: 'Layout / planning approval status', type: 'select', required: true,
     options: opts([['NOT_APPLIED', 'Not applied'], ['SUBMITTED', 'Application submitted'], ['UNDER_REVIEW', 'Under review'], ['APPROVED', 'Approved'], ['REJECTED', 'Rejected'], ['RETURNED', 'Returned for correction'], ['EXPIRED', 'Expired']]) },
-  { name: 'approval_authority', label: 'Approval authority', type: 'select', required: v => v.approval_status !== 'NOT_APPLIED',
+  { name: 'approval_authority', label: 'Approval authority', type: 'select', required: v => !!v.approval_status && v.approval_status !== 'NOT_APPLIED',
     options: opts([['DTCP', 'DTCP'], ['CMDA', 'CMDA'], ['LPA', 'Local Planning Authority'], ['Village Panchayat', 'Village Panchayat'], ['Town Panchayat', 'Town Panchayat'], ['Municipality', 'Municipality'], ['Corporation', 'Corporation'], ['Other', 'Other']]) },
   { name: 'approval_number', label: 'Approval / application number', max: 100, placeholder: 'e.g. DTCP L.P. No.', required: v => ['SUBMITTED', 'UNDER_REVIEW', 'APPROVED'].includes(v.approval_status) },
   { name: 'approval_date', label: 'Approval date', type: 'date', required: v => v.approval_status === 'APPROVED' },
@@ -80,8 +88,7 @@ export const projectFields = [
   { name: 'conversion_order_number', label: 'Land conversion order number', max: 100, required: v => v.conversion_status === 'APPROVED' },
   { name: 'conversion_order_date', label: 'Land conversion order date', type: 'date', required: v => v.conversion_status === 'APPROVED' },
   { name: 'rera_applicability', label: 'TNRERA applicability', type: 'select', required: true,
-    options: opts([['TO_BE_VERIFIED', 'To be verified'], ['APPLICABLE', 'Applicable'], ['NOT_APPLICABLE', 'Not applicable']]),
-    hint: 'Confirm applicability against the project type, size and statutory exemptions.' },
+    options: opts([['TO_BE_VERIFIED', 'To be verified'], ['APPLICABLE', 'Applicable'], ['NOT_APPLICABLE', 'Not applicable']]) },
   { name: 'rera_status', label: 'TNRERA registration status', type: 'select', required: true,
     show: v => v.rera_applicability === 'APPLICABLE',
     options: opts([['NOT_APPLIED', 'Not applied'], ['SUBMITTED', 'Application submitted'], ['UNDER_REVIEW', 'Under review'], ['REGISTERED', 'Registered'], ['REJECTED', 'Rejected'], ['EXPIRED', 'Expired']]) },
@@ -89,12 +96,12 @@ export const projectFields = [
   { name: 'rera_date', label: 'TNRERA registration date', type: 'date', required: v => v.rera_applicability === 'APPLICABLE' && v.rera_status === 'REGISTERED', show: v => v.rera_applicability === 'APPLICABLE' },
   { name: 'rera_valid_until', label: 'TNRERA validity / completion date', type: 'date', show: v => v.rera_applicability === 'APPLICABLE' },
 
-  { type: 'heading', name: '_registration', label: 'Registration', hint: 'primary parent land deed and title-verification details; plot sale deeds are recorded under individual sales' },
+  { type: 'heading', name: '_registration', icon: 'shield', label: 'Registration', hint: 'primary parent land deed and title-verification details; plot sale deeds are recorded under individual sales' },
   { name: 'parent_document_type', label: 'Parent document type', type: 'select',
     options: opts([['SALE_DEED', 'Sale deed'], ['GIFT_DEED', 'Gift deed'], ['PARTITION_DEED', 'Partition deed'], ['SETTLEMENT_DEED', 'Settlement deed'], ['RELEASE_DEED', 'Release deed'], ['POWER_OF_ATTORNEY', 'Power of attorney'], ['OTHER', 'Other']]) },
   { name: 'parent_document_number', label: 'Parent document number', max: 100 },
-  { name: 'parent_registration_year', label: 'Registration year', type: 'number', min: 1800, max: 2200, step: 1 },
-  { name: 'parent_registration_date', label: 'Parent deed registration date', type: 'date' },
+  { name: 'parent_registration_year', label: 'Registration year', type: 'custom', render: (v, set, values, setValues) => <DeedDate label="Registration year" values={values} setValues={setValues} savedYear /> },
+  { name: 'parent_registration_date', label: 'Parent deed registration date', type: 'custom', render: (v, set, values, setValues) => <DeedDate label="Parent deed registration date" values={values} setValues={setValues} /> },
   { name: 'sro_office', label: 'Sub-Registrar Office (SRO)', max: 150 },
   { name: 'registration_district', label: 'Registration district', max: 100 },
   { name: 'registered_extent', label: 'Extent in parent deed', type: 'number', min: 0, step: '0.0001' },
@@ -116,9 +123,11 @@ function NewProjectCode() {
   return <input className="input" value={data?.code || ''} readOnly tabIndex={-1} placeholder="Generated on save" aria-readonly="true" />;
 }
 const codeField = (f, render, hint) => ({ ...f, required: false, type: 'custom', hint, render });
-const newProjectFields = projectFields.map(f => (f.name === 'project_code'
-  ? codeField(f, () => <NewProjectCode />, 'Generated automatically on save.') : f));
-const editProjectFields = projectFields.map(f => (f.name === 'project_code'
+// every dropdown starts on “Select” until a value is picked
+const formFields = projectFields.map(f => (f.type === 'select' ? { ...f, placeholder: 'Select' } : f));
+const newProjectFields = formFields.map(f => (f.name === 'project_code'
+  ? codeField(f, () => <NewProjectCode />) : f));
+const editProjectFields = formFields.map(f => (f.name === 'project_code'
   ? codeField(f, v => <input className="input" value={v ?? ''} readOnly tabIndex={-1} aria-readonly="true" />, 'Cannot be changed.') : f));
 
 /** Main entrance as saved: Auto and Select… are both no side (the plan picks the first road side). */
@@ -132,7 +141,7 @@ const forSave = v => {
 /** Live preview under the project form: the land only (size, road sides, main entrance). Layouts are planned on the layout screen. */
 export const landPreview = v => (readShape(v.land_shape)
   ? <div className="mt"><LandShapeView shape={v.land_shape} area={v.total_area} unit={v.area_unit} roadSides={v.road_sides} entrance={entranceOf(v)} /></div>
-  : Number(v.total_area) > 0
+  : Number(v.total_area) > 0 && v.area_unit
   ? <div className="mt"><Land3D area={Number(v.total_area)} unit={v.area_unit || 'ACRE'} roadSides={v.road_sides} entrance={entranceOf(v)} title="Preview of the land" height={320} /></div>
   : <div className="alert info mt">Enter <strong>Total area</strong> and <strong>Area unit</strong> to see a preview of the land.</div>);
 
@@ -146,12 +155,15 @@ function ProjectPreview({ values: v }) {
   return (
     <div className="project-preview">
       {landPreview(v)}
-      <div className="card card-pad mt">
-        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-          <h2>Project information summary</h2>
+      <details className="card card-pad mt summary-card">
+        <summary>
+          <span className="summary-card-text">
+            <h2>Project information summary</h2>
+            <span className="small muted">Click to review the information before creating or updating this project. Use Previous to correct any section.</span>
+          </span>
           {v.status && <Badge value={v.status} />}
-        </div>
-        <p className="small muted">Review the information below before creating or updating this project. Use Previous to correct any section.</p>
+          <span className="summary-card-caret" aria-hidden="true"><Icon name="chevron" size={20} /></span>
+        </summary>
 
         <h3 className="mt">1. Project</h3>
         <DL items={[
@@ -159,7 +171,7 @@ function ProjectPreview({ values: v }) {
           ['Project name', v.name],
           ['Project type', label(v.project_type)],
           ['Project status', label(v.status)],
-          ['Total land extent', v.total_area != null ? `${number(v.total_area)} ${label(v.area_unit || 'ACRE')}` : null],
+          ['Total land extent', v.total_area != null ? `${number(v.total_area)} ${v.area_unit ? label(v.area_unit) : '(area unit not selected)'}` : null],
           ['Boundary measurements', sideText],
           ['Commencement date', date(v.commencement_date)],
           ['Expected completion date', date(v.expected_completion_date)],
@@ -220,13 +232,14 @@ function ProjectPreview({ values: v }) {
           ['EC period', v.ec_period_from || v.ec_period_to ? `${date(v.ec_period_from)} to ${date(v.ec_period_to)}` : null],
           ['Title / legal verification', label(v.legal_verification_status)],
         ]} />
-      </div>
+      </details>
     </div>
   );
 }
 
 const previewTab = [{
   key: 'preview',
+  icon: 'search',
   label: 'Preview',
   hint: 'review all project, location, revenue-record, approval and registration information before saving',
   render: (values) => <ProjectPreview values={values} />,
@@ -267,10 +280,10 @@ export function ProjectNew() {
   if (readOnly || !can('projects.create')) return <ErrorBox error={{ message: 'You do not have permission to create projects.' }} />;
   return (
     <>
-      <PageHead crumb={<Link to="/projects">Projects</Link>} title="New project" sub="Add the project details. You can add layouts and plots after saving." inline>
+      <PageHead crumb={<Link to="/projects">Projects</Link>} title="New project" sub="Add the project details. You can add layouts and plots after saving.">
         <ProjectListButton />
       </PageHead>
-      <FormPage fields={newProjectFields} initial={{ status: 'PLANNING', area_unit: 'ACRE', approval_status: 'NOT_APPLIED', conversion_status: 'NOT_REQUIRED', rera_applicability: 'TO_BE_VERIFIED' }} submitLabel="Create project" onCancel={() => nav('/projects')} tabs extraTabs={previewTab}
+      <FormPage fields={newProjectFields} initial={{}} submitLabel="Create project" onCancel={() => nav('/projects')} tabs extraTabs={previewTab}
         onSubmit={async v => { const p = await api.post('/projects', forSave(v)); clearOptionsCache(); toast('Project created', 'success'); nav(`/projects/${p.id}`, { replace: true }); }} />
     </>
   );
@@ -297,15 +310,7 @@ export function ProjectDetail() {
           ? <button className="btn" onClick={async () => { await api.post(`/projects/${id}/restore`); toast('Project restored', 'success'); reload(); }}>Restore</button>
           : <button className="btn danger" onClick={() => setArchive(true)}>Archive</button>)}
       </PageHead>
-      <div className="kpis mb">
-        <Kpi label="Layouts" value={p.layouts.length} />
-        <Kpi label="Plots" value={total} />
-        {p.plot_summary.map(s => <Kpi key={s.status} label={label(s.status)} value={s.count} sub={`${number(s.area)} sq.ft`} />)}
-        {p.finance && <Kpi label="Booking value" value={compactMoney(p.finance.booking_value)} sub={`Collected ${compactMoney(p.finance.collected)}`} />}
-        {p.finance && <Kpi label="Expenses" value={compactMoney(p.finance.expenses)} />}
-      </div>
       <Tabs value={tab} onChange={setTab} tabs={[{ key: 'overview', label: 'Overview' }, { key: 'layouts', label: 'Layouts', count: p.layouts.length }, { key: 'plots', label: 'Plots' }, { key: 'documents', label: 'Documents' }]} />
-      {tab === 'overview' && <ProjectAreaCard area={p.area} />}
       {tab === 'overview' && Number(p.total_area) > 0 && (
         <div className="card card-pad mb">
           {/* the land only: its size, roads and main entrance (layouts and plots are planned on their own screens) */}
@@ -391,7 +396,7 @@ export function ProjectEdit() {
   const back = `/projects/${id}`;
   return (
     <>
-      <PageHead crumb={<><Link to="/projects">Projects</Link> / <Link to={back}>{p.name}</Link></>} title="Edit project" sub={p.project_code} inline>
+      <PageHead crumb={<><Link to="/projects">Projects</Link> / <Link to={back}>{p.name}</Link></>} title="Edit project" sub={p.project_code}>
         <ProjectListButton />
       </PageHead>
       <FormPage fields={editProjectFields} initial={p} submitLabel="Save changes" onCancel={() => nav(back)} tabs extraTabs={previewTab}
