@@ -4,8 +4,8 @@
 import { Component, Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api.js';
 import { useAuth } from '../lib/auth.jsx';
-import { FACINGS, PLOT_COLORS, TAKEN, label, number, saleStatus, toSqft } from '../lib/format.js';
-import { FACING_SHORT, SPLIT_SIDES, faceRoads, freeNumbers, frontOnRoad, inNumberOrder, planPlots, plotDims, readOrient, readView, roadSplit, roadsAt, saveView, siteOrder, splitFor, takenNumbers, turnPlot } from '../lib/plotPlan.js';
+import { FACINGS, PLOT_COLORS, TAKEN, buyerOf, label, number, saleStatus, toSqft } from '../lib/format.js';
+import { FACING_SHORT, SPLIT_SIDES, faceRoads, freeNumbers, frontOnRoad, inNumberOrder, planPlots, plotDims, readOrient, readView, roadSplit, roadsAt, saveView, siteOrder, splitFor, takenNumbers, turnPlot, turnToRoads } from '../lib/plotPlan.js';
 import SitePlan from './SitePlan.jsx';
 import { useAsync } from './ui.jsx';
 import Land3D, { TiltView, landGeometry, landShapeOf, projectLayouts, readSplits } from './Land3D.jsx';
@@ -240,18 +240,31 @@ export function autoSizes(W, D, n, walkFt = 0, only = null) {
   return out.sort((a, b) => b.ok - a.ok || a.cells - b.cells || a.more - b.more || a.shape - b.shape);
 }
 
-/** The auto size that gives a layout (part) its n plots on the plan, or the one giving the most if none does. */
-function autoPick({ l, pj, allPlots, values, roadFt, n, only = null }) {
+/**
+ * The auto size that gives a layout (part) its n plots on the plan, or the one giving the most if none does.
+ * roads: the layout's road sides. The usual size is kept when each of its plots lies along a road; else the first other split where they
+ * all do (no plot under 15 ft or over 5 times as long as wide, little land left over), else the well shaped one with the fewest plots off the road.
+ */
+function autoPick({ l, pj, allPlots, values, roadFt, n, only = null, roads = [] }) {
   const base = freePlots({ l, pj, allPlots, values, roadFt });
   const need = n - base.existing.length;
   if (need <= 0) return null;
-  let best = null;
+  let best = null, usual = null;
+  // more plots than the roads have room for along them: some stay behind others whatever the split
+  const reach = roads.reduce((s, k) => s + (k === 'N' || k === 'S' ? base.partW : base.partD), 0) / 15 >= need;
   for (const c of autoSizes(base.partW, base.partD, n, Number(values.walkway_ft) || 0, only).slice(0, 24)) {
-    const got = freePlots({ l, pj, allPlots, values: { ...values, width_ft: c.w, length_ft: c.d }, orient: c.orient, roadFt }).slots.length;
-    if (got >= need) return c;
+    const slots = freePlots({ l, pj, allPlots, values: { ...values, width_ft: c.w, length_ft: c.d }, orient: c.orient, roadFt }).slots, got = slots.length;
+    if (got >= need) {
+      const off = reach ? slots.slice(0, need).filter(s => !roadsAt(s.placed, base.partW, base.partD, roads).length).length : 0;
+      if (!usual) { if (!off) return c; usual = { c, off, cells: c.cells }; continue; }
+      if (c.cells - n > Math.max(1, usual.cells - n, n * 0.15) || Math.min(c.w, c.d) < 15 || Math.max(c.w, c.d) > 5.05 * Math.min(c.w, c.d)) continue;
+      if (!off) return c;
+      if (c.ok && off < usual.off) usual = { ...usual, c, off };
+      continue;
+    }
     if (!best || got > best.got) best = { ...c, got };
   }
-  return best;
+  return usual?.c || best;
 }
 
 const areaOf = list => list.reduce((s, q) => s + q.w * q.d, 0);
@@ -269,7 +282,7 @@ function keep(key, make) {
  */
 export function planPart({ l, pj, allPlots, values, replacing = null, orients, roadFt, canResize, openFill, share, single, limit = 0, auto = false, addOne = false, more = false }) {
   if (values.resplit && replacing) allPlots = allPlots.filter(p => !replacing.includes(p)); // split again: the plots saved here make way
-  const sides = auto ? layoutParts(l, pj).parts[(Number(values.layout_part) || 1) - 1]?.roads || [] : [];
+  const own = auto ? layoutParts(l, pj).parts[(Number(values.layout_part) || 1) - 1] : null, sides = own?.roads || [];
   const split = auto ? splitFor(values.plot_split, sides) : null; // Auto: the split along the roads chosen on the form, as it is possible in this layout
   // Auto: the plot size that splits this layout into `limit` equal plots (no size of its own when its saved plots already make up the number)
   if (auto) {
@@ -278,8 +291,8 @@ export function planPart({ l, pj, allPlots, values, replacing = null, orients, r
     const blank = { ...values, width_ft: null, length_ft: null, is_irregular: false, walkway_ft: walk, walkway_mode: 'rows' };
     // with a walkway between the rows, the plots behind the first row are reached from it
     const only = split && { orient: split.orient, rows: walk ? limit : split.rows };
-    const pick = keep(`auto|${only ? `${only.orient}${only.rows}` : ''}|${sides.join('')}|${l.id}|${values.layout_part}|${limit}|${roadFt}|${walk}|${allPlots.map(p => `${p.id}:${p.site_number}:${p.width_ft}x${p.length_ft}:${p.layout_part}`).join()}`,
-      () => autoPick({ l, pj, allPlots, values: blank, roadFt, n: limit, only }));
+    const pick = keep(`auto|${only ? `${only.orient}${only.rows}` : ''}|${sides.join('')}|${l.id}|${l.total_area}${l.area_unit}|${Math.round(own?.iw || 0)}x${Math.round(own?.id || 0)}|${values.layout_part}|${limit}|${roadFt}|${walk}|${allPlots.map(p => `${p.id}:${p.site_number}:${p.width_ft}x${p.length_ft}:${p.layout_part}`).join()}`,
+      () => autoPick({ l, pj, allPlots, values: blank, roadFt, n: limit, only, roads: walk || split ? [] : sides }));
     values = pick ? { ...blank, width_ft: pick.w, length_ft: pick.d } : blank;
     if (pick) orients = [pick.orient];
   }
@@ -302,8 +315,14 @@ export function planPart({ l, pj, allPlots, values, replacing = null, orients, r
   const { plan, part, cur, partW, partD, existing, layoutSqft, resizing, walkFt, walkMode, walkKept, walkNew } = fp, mine = dims(values);
   if (auto && mine) plan.placed.forEach(q => { if (q.kind !== 'existing') q.sz = { w: mine.w, d: mine.d }; }); // each ticked layout has its own size
   const byRoads = sides.length > 0 && !plan.walks?.length;
-  if (byRoads) faceRoads(plan.placed, partW, partD, sides, cur.facing);
-  const out = { total, split, byRoads, offRoad: byRoads && mine ? plan.placed.filter(q => q.kind !== 'existing' && !frontOnRoad(q, partW, partD, sides)) : [], plan, part, cur, partW, partD, existing, layoutSqft, resizing, walkFt, walkMode, walkKept, walkNew: !!mine && walkNew, size: mine, walkSqft: areaOf(plan.walks || []) };
+  let size = mine;
+  if (byRoads) {
+    faceRoads(plan.placed, partW, partD, sides, cur.facing);
+    turnToRoads(plan.placed, partW, partD, sides, cur.facing);
+    const fresh = plan.placed.filter(q => q.kind !== 'existing' && q.sz);
+    if (mine && fresh.length && fresh.every(q => q.sz.w === mine.d && q.sz.d === mine.w)) size = { w: mine.d, d: mine.w }; // all turned: the size as they are saved
+  }
+  const out = { total, split, byRoads, offRoad: byRoads && mine ? plan.placed.filter(q => q.kind !== 'existing' && !frontOnRoad(q, partW, partD, sides)) : [], plan, part, cur, partW, partD, existing, layoutSqft, resizing, walkFt, walkMode, walkKept, walkNew: !!mine && walkNew, size, walkSqft: areaOf(plan.walks || []) };
   if (!mine) { plan.placed = plan.placed.filter(q => q.kind === 'existing'); plan.filled = 0; if (!plan.pinned) plan.walks = []; return out; }
   const pick = single && (fp.slots.find(sl => sl.number === String(values.site_number || '')) || fp.slots[0]);
   if (pick) { pick.placed.kind = 'this'; plan.filled = Math.max(0, plan.filled - 1); }
@@ -533,17 +552,17 @@ export default function PlotPlan({ values: entered, setValues, plotId, refreshKe
   const sizeOf = d => (d ? `${number(Math.round(d.w * 10) / 10)} × ${number(Math.round(d.d * 10) / 10)} ft` : '');
   const toScene = (placed, frac) => (focusSet ? placed.filter(p => p.kind === 'existing') : placed).map(p => { // a plot being viewed: saved plots only
       if (p.kind === 'existing') {
-        const f = p.plot.facing || p.facing;
+        const f = p.plot.facing || p.facing, buyer = buyerOf(p.plot), who = buyer ? ` · ${buyer}` : '';
         if (isFocus(p.plot)) {
           const sz = dims(p.plot);
-          return { ...frac(p), color: TAKEN.includes(p.plot.status) ? PLOT_COLORS[saleStatus(p.plot)] : THIS_COLOR, facing: p.facing, highlight: true, number: p.plot.site_number, facingShort: short(f), size: sizeOf(sz),
-            title: `Plot ${p.plot.site_number} · ${sizeOf(sz)} · ${label(f)} · ${label(saleStatus(p.plot))}`,
-            label: `Plot ${p.plot.site_number} · ${sz ? `${number(Math.round(sz.w))}×${number(Math.round(sz.d))} ft · ` : ''}${label(f)} · ${label(saleStatus(p.plot))}`,
+          return { ...frac(p), color: TAKEN.includes(p.plot.status) ? PLOT_COLORS[saleStatus(p.plot)] : THIS_COLOR, facing: p.facing, highlight: true, buyer, number: p.plot.site_number, facingShort: short(f), size: sizeOf(sz),
+            title: `Plot ${p.plot.site_number} · ${sizeOf(sz)} · ${label(f)} · ${label(saleStatus(p.plot))}${who}`,
+            label: `Plot ${p.plot.site_number} · ${sz ? `${number(Math.round(sz.w))}×${number(Math.round(sz.d))} ft · ` : ''}${label(f)} · ${label(saleStatus(p.plot))}${who}`,
             dims: { x: `${number(Math.round(p.w))} ft`, z: `${number(Math.round(p.d))} ft` } };
         }
         const st = saleStatus(p.plot);
-        return { ...frac(p), facing: p.facing, number: p.plot.site_number, facingShort: short(f), size: sizeOf(p.resized || dims(p.plot)), tint: st === 'AVAILABLE' ? null : PLOT_COLORS[st],
-          tintOpacity: TAKEN.includes(st) ? 0.85 : 0.5, title: `Plot ${p.plot.site_number} · ${sizeOf(p.resized || dims(p.plot))}${p.resized && sizeOf(p.resized) !== sizeOf(dims(p.plot)) ? ` (saved as ${sizeOf(dims(p.plot))})` : ''} · ${label(f)} · ${label(st)}` };
+        return { ...frac(p), facing: p.facing, buyer, number: p.plot.site_number, facingShort: short(f), size: sizeOf(p.resized || dims(p.plot)), tint: st === 'AVAILABLE' ? null : PLOT_COLORS[st],
+          tintOpacity: TAKEN.includes(st) ? 0.85 : 0.5, title: `Plot ${p.plot.site_number} · ${sizeOf(p.resized || dims(p.plot))}${p.resized && sizeOf(p.resized) !== sizeOf(dims(p.plot)) ? ` (saved as ${sizeOf(dims(p.plot))})` : ''} · ${label(f)} · ${label(st)}${who}` };
       }
       if (p.kind === 'this') return { ...frac(p), color: THIS_COLOR, facing: p.facing, highlight: true, number: thisNo, facingShort: short(p.face || p.facing), size: sizeOf(p.sz || mine), title: `This plot · ${sizeOf(p.sz || mine)} · ${label(p.face || p.facing)}`, label: `Plot ${thisNo} · ${label(p.face || p.facing)}` };
       const gn = p.number || nextNo();
@@ -744,6 +763,7 @@ export default function PlotPlan({ values: entered, setValues, plotId, refreshKe
               <div key={p.id} className="this"><span className="muted">Plot {p.site_number} · {label(p.status)}</span>
                 <strong>{sz && !p.is_irregular ? `${number(Number(p.width_ft))} × ${number(Number(p.length_ft))} ft · ` : p.dimensions_text ? `${p.dimensions_text} · ` : ''}{number(Math.round(Number(p.area_sqft) || sqftOf(p)))} sq.ft</strong>
                 <span className="small">{p.facing ? `${label(p.facing)} facing` : 'Facing not set'}{p.road_width_ft ? ` · ${number(Number(p.road_width_ft))} ft road` : ''}{p.plot_type === 'CORNER' ? ' · Corner' : ''}</span>
+                {buyerOf(p) && <span className="small">Customer: <strong>{buyerOf(p)}</strong></span>}
               </div>
             );
           })}
@@ -818,7 +838,6 @@ export default function PlotPlan({ values: entered, setValues, plotId, refreshKe
       )}
 
       {autoOn && setValues && <AutoSize size={mine} values={entered} setValues={setValues} />}
-      {autoOn && setValues && mine && <AutoWalk planned={planned} values={entered} setValues={setValues} multi={multi} />}
 
       {!focusSet && !plotId && setValues && !autoOn && (
         <BestRows size={mine} walk={`${planned[0].walkFt} ${planned[0].walkMode}`} part={`${layoutId}|${part}|${Math.round(partW)}x${Math.round(partD)}`} current={orient} onRows={setOrient} onNewSize={() => setOpenFill(null)}
@@ -912,40 +931,6 @@ export default function PlotPlan({ values: entered, setValues, plotId, refreshKe
   );
 }
 
-/**
- * Plot selection "Auto": when the equal plots sit in two or more rows back to back, suggests an internal walkway between the rows
- * (plots 1 and 6, 2 and 7 …). Its width goes in values.walkway_ft; the plots are then sized to fit around it.
- */
-function AutoWalk({ planned, values, setValues, multi }) {
-  const [draft, setDraft] = useState(10);
-  const ft = Number(values.walkway_ft) >= MIN_WALK_FT ? Number(values.walkway_ft) : 0;
-  // the rows of new plots in the first layout ticked, each along its row: pairs facing each other across a walkway
-  const r = planned[0], mine = r.plan.placed.filter(q => q.kind !== 'existing');
-  const ns = mine.some(q => ['EAST', 'WEST'].includes(q.planFacing || q.facing)), across = q => (ns ? q.x : q.z), along = q => (ns ? q.z : q.x);
-  const rows = [...new Set(mine.map(q => Math.round(across(q) * 10)))].sort((a, b) => a - b).map(k => mine.filter(q => Math.round(across(q) * 10) === k).sort((a, b) => along(a) - along(b)));
-  const pairs = rows.length > 1 ? rows[0].slice(0, rows[1].length).map((q, i) => `${q.number} and ${rows[1][i].number}`) : [];
-  const pairText = pairs.length ? `${pairs.slice(0, 5).join(', ')}${pairs.length > 5 ? ', …' : ''}` : '';
-  const walkSqft = planned.reduce((n, x) => n + (x.walkSqft || 0), 0);
-  const set = v => setValues(st => ({ ...st, walkway_ft: v, walkway_mode: 'rows' }));
-  if (!ft && rows.length < 2) return null;
-  return (
-    <div className="plan-facing" role="group" aria-label="Internal walkway">
-      {ft ? <>
-        <span><i className="walk-key" /><strong>Internal walkway</strong> between the {rows.length > 2 ? `${rows.length} rows` : 'rows'} of plots{pairText ? ` (plots ${pairText}${rows.length > 2 ? ' and the next rows' : ''})` : ''}: {number(Math.round(walkSqft))} sq.ft{multi ? ' in all' : ''}</span>
-        <input type="number" className="input sm" style={{ width: 80 }} min={MIN_WALK_FT} step="any" aria-label="Walkway width (ft)" value={values.walkway_ft ?? ''} onChange={e => set(e.target.value === '' ? null : Number(e.target.value))} />
-        <span className="small muted">ft wide</span>
-        <button type="button" className="btn sm" onClick={() => set(0)}>Remove walkway</button>
-        <span className="small muted">{walkSqft > 0 ? 'Taken off the layout first; the plots are sized to fit around it and stay equal.' : rows.length < 2 ? 'Only one row of plots: no walkway is needed between rows.' : ''}</span>
-      </> : <>
-        <span><strong>Suggested:</strong> an internal walkway between the {rows.length > 2 ? `${rows.length} rows of plots (${rows.length - 1} walkways), for example` : 'rows of plots,'} between plots {pairText}</span>
-        <input type="number" className="input sm" style={{ width: 80 }} min={MIN_WALK_FT} step="any" aria-label="Walkway width (ft)" value={draft} onChange={e => setDraft(e.target.value)} />
-        <span className="small muted">ft</span>
-        <button type="button" className="btn sm primary" disabled={!(Number(draft) >= MIN_WALK_FT)} onClick={() => set(Number(draft))}>Add walkway</button>
-      </>}
-    </div>
-  );
-}
-
 /** Plot selection "Auto": puts the size worked out for the first layout ticked in Length and Breadth, so "Save plot" and the area use it. */
 function AutoSize({ size, values, setValues }) {
   const w = size?.w ?? null, d = size?.d ?? null;
@@ -974,7 +959,7 @@ function BestRows({ size, walk, part, current, count, onRows, onNewSize }) {
 /** Auto: which way the plots are cut, so that each one reaches a road. A way is offered when a layout ticked has a road for it. */
 function SplitButtons({ planned, value, setValues }) {
   const names = k => SPLIT_SIDES[k].map(x => SIDE_NAME[x]).join(' / ');
-  const ways = [[undefined, 'Automatic', 'The usual plot shape; plots behind the first row may not reach a road'],
+  const ways = [[undefined, 'Automatic', 'Every plot faces a road where the number of plots allows it'],
     ['v', '⫼ Vertical', `Plots side by side, each reaching the ${names('v')} road`], ['h', '☰ Horizontal', `Plots one below another, each reaching the ${names('h')} road`]];
   return (
     <div className="land3d-seg" role="group" aria-label="Split plots">
@@ -998,7 +983,7 @@ function SplitNotes({ planned, value, noOf }) {
         {value && !r.split && ' · its road sides are not known, so the split is automatic'}
         {r.split && r.split.split !== value && ` · no ${SPLIT_SIDES[value].map(k => SIDE_NAME[k]).join(' / ')} road here, so it is split ${r.split.split === 'v' ? 'vertically' : 'horizontally'}`}
         {faces.length > 0 && ` · plots face ${listText(faces)}`}
-        {nos.length > 0 && <span style={{ color: 'var(--red)' }}> · {nos.length === 1 ? `plot ${nos[0]} does` : `plots ${nos.slice(0, 8).join(', ')}${nos.length > 8 ? ' …' : ''} do`} not face a road{r.offRoad.some(q => q.chosen) ? ' on the side chosen' : value ? '' : '. Choose Vertical or Horizontal above, or add a walkway'}</span>}
+        {nos.length > 0 && <span style={{ color: 'var(--red)' }}> · {nos.length === 1 ? `plot ${nos[0]} does` : `plots ${nos.slice(0, 8).join(', ')}${nos.length > 8 ? ' …' : ''} do`} not face a road{r.offRoad.some(q => q.chosen) ? ' on the side chosen' : value ? '' : '. Choose Vertical or Horizontal above, or enter fewer plots'}</span>}
       </div>
     );
   });

@@ -7,7 +7,7 @@
 // When plots are given, each layout's plots are drawn inside it (sold / booked ones tinted, focused ones highlighted).
 import { Component, Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api.js';
-import { PLOT_COLORS, TAKEN, label, number, saleStatus, toSqft } from '../lib/format.js';
+import { PLOT_COLORS, TAKEN, buyerOf, label, number, saleStatus, toSqft } from '../lib/format.js';
 import { FACING_SHORT, facingPlan, freeNumbers, inNumberOrder, planPlots, plotDims, readFacingPref, readOrient, readView, saveFacingPref, saveView, siteOrder, takenNumbers } from '../lib/plotPlan.js';
 import { layPlots, savedPositions, savedWalk } from '../lib/plotSplit.js';
 import { readShape, solveShape } from '../lib/landShape.js';
@@ -75,9 +75,9 @@ function projectPlan(strips, rects, sideFt, plots, focusIds, prefOf, rwFt = 30, 
     const fill = savedOnly ? null : { w: typ.w, d: typ.d };
     const size = `${number(Math.round(typ.w * 10) / 10)} × ${number(Math.round(typ.d * 10) / 10)} ft`;
     const noRoom = (list, n) => list.filter(it => it.plot).forEach(({ plot: p, w, d }) => {
-      const size = `${number(Math.round(w * 10) / 10)} × ${number(Math.round(d * 10) / 10)} ft`, on = focus.has(String(p.id).toLowerCase());
-      hidden.push({ n, w, d, number: p.site_number, size, title: `Plot ${p.site_number} · ${size} · ${label(saleStatus(p))}`,
-        ...(on ? { color: focusColor(p), highlight: true, label: `Plot ${p.site_number} · ${label(saleStatus(p))}` } : { tint: p.status === 'AVAILABLE' ? null : PLOT_COLORS[saleStatus(p)], tintOpacity: TAKEN.includes(p.status) ? 0.85 : 0.55 }) });
+      const size = `${number(Math.round(w * 10) / 10)} × ${number(Math.round(d * 10) / 10)} ft`, on = focus.has(String(p.id).toLowerCase()), buyer = buyerOf(p), who = buyer ? ` · ${buyer}` : '';
+      hidden.push({ n, w, d, buyer, number: p.site_number, size, title: `Plot ${p.site_number} · ${size} · ${label(saleStatus(p))}${who}`,
+        ...(on ? { color: focusColor(p), highlight: true, label: `Plot ${p.site_number} · ${label(saleStatus(p))}${who}` } : { tint: p.status === 'AVAILABLE' ? null : PLOT_COLORS[saleStatus(p)], tintOpacity: TAKEN.includes(p.status) ? 0.85 : 0.55 }) });
     });
     idx.forEach(i => {
       const st = strips[i];
@@ -117,10 +117,11 @@ function projectPlan(strips, rects, sideFt, plots, focusIds, prefOf, rwFt = 30, 
         c.saved += 1;
         if (st2 === 'BOOKED') c.booked += 1; else if (TAKEN.includes(st2)) c.sold += 1;
         if (st2 === 'AVAILABLE') c.available += 1;
-        const base = { ...fr(q), facing: f, number: p.site_number, facingShort: FACING_SHORT[f] || '', size: sz, title: `Plot ${p.site_number} · ${sz} · ${label(f)} facing · ${label(st2)}` };
+        const own = p.facing || f, buyer = buyerOf(p), who = buyer ? ` · ${buyer}` : '';
+        const base = { ...fr(q), facing: f, buyer, number: p.site_number, facingShort: FACING_SHORT[own] || '', size: sz, title: `Plot ${p.site_number} · ${sz} · ${label(own)} facing · ${label(st2)}${who}` };
         if (focus.has(String(p.id).toLowerCase())) {
           hot.add(st.n);
-          out.push({ ...base, color: focusColor(p), highlight: true, label: `Plot ${p.site_number} · ${label(st2)}` });
+          out.push({ ...base, color: focusColor(p), highlight: true, label: `Plot ${p.site_number} · ${label(st2)}${who}` });
         } else {
           out.push({ ...base, tint: st2 === 'AVAILABLE' ? null : PLOT_COLORS[st2], tintOpacity: TAKEN.includes(st2) ? 0.85 : 0.55 });
         }
@@ -263,8 +264,8 @@ function plotsToPlace({ plan, hidden, strips, rects, inners, sideFt, gapFt, more
     const within = q => { const x = (q.x0 + q.x1) / 2, z = (q.z0 + q.z1) / 2; return x >= r.x0 && x < r.x1 && z >= r.z0 && z < r.z1; };
     const items = (plan.plots || []).filter(within).map(q => {
       const ew = (q.x1 - q.x0) * sideFt, ns = (q.z1 - q.z0) * sideFt, across = q.facing === 'EAST' || q.facing === 'WEST';
-      const { number, size, tint, tintOpacity, ghost, must, highlight, color, label: text, title } = q;
-      return { w: across ? ns : ew, d: across ? ew : ns, number, size, tint, tintOpacity, ghost, must, highlight, color, label: text, title: title?.replace(ghost ? /( · [A-Za-z ]+ facing| · (North|South|East|West)$)/ : / · [A-Za-z ]+ facing/, '') }; // which way it faces depends on the real rows
+      const { number, buyer, size, tint, tintOpacity, ghost, must, highlight, color, label: text, title } = q;
+      return { w: across ? ns : ew, d: across ? ew : ns, number, buyer, size, tint, tintOpacity, ghost, must, highlight, color, label: text, title: title?.replace(ghost ? /( · [A-Za-z ]+ facing| · (North|South|East|West)$)/ : / · [A-Za-z ]+ facing/, '') }; // which way it faces depends on the real rows
     });
     items.push(...hidden.filter(q => q.n === st.n));
     if (!items.length) return;

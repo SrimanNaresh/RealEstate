@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 import { SQFT_PER_UNIT, dateOnly, number } from '../lib/format.js';
 import { SIDES, SIDE_UNITS, cents, divideShape, polyCentre, readShape, shapeEdges, solveShape } from '../lib/landShape.js';
 import { hasToFit, packPlots } from '../lib/landPlots.js';
-import { freeNumbers, readView, saveView } from '../lib/plotPlan.js';
+import { fitName, freeNumbers, readView, saveView } from '../lib/plotPlan.js';
 import { SceneBoundary, TiltView } from './Land3D.jsx';
 import { ROAD, Tree, rng } from './SitePlan.jsx';
 
@@ -263,6 +263,7 @@ function LandShapePlan({ solved, divided = null, roadSides, entrance, height, re
               const along = w >= h * 0.8 ? q.angle : q.angle + Math.PI / 2, tw = w >= h * 0.8 ? w : h, th = w >= h * 0.8 ? h : w;
               const fs = Math.min(tw * 0.28, th * 0.34, 30), sfs = Math.min(fs * 0.6, (tw * 0.88) / (String(q.size || '').length * 0.56 || 1));
               const solid = !q.ghost && !q.highlight && q.tint && (q.tintOpacity ?? 0.5) > 0.7, ink = q.highlight || solid ? '#fff' : q.ghost ? '#8a7a5c' : '#3b2f1e';
+              const buyer = fitName(q.buyer, tw * 0.9, Math.min(fs * 0.7, th * 0.16), Math.max(4.5, Math.min(sfs, th * 0.16, fs * 0.7)));
               return (
                 <g key={i}>
                   <title>{q.title || `Plot ${q.number}`}</title>
@@ -272,6 +273,7 @@ function LandShapePlan({ solved, divided = null, roadSides, entrance, height, re
                     <g transform={`rotate(${upright({ ux: Math.cos(along), uy: Math.sin(along) })} ${x} ${y})`} fill={ink} textAnchor="middle">
                       {q.number && <text x={x} y={y - (sfs >= 4 ? sfs * 0.6 : 0)} fontSize={fs} fontWeight="700" dominantBaseline="middle">{String(q.number).padStart(2, '0')}</text>}
                       {q.size && sfs >= 4 && <text x={x} y={y + fs * 0.62} fontSize={sfs} dominantBaseline="middle">{q.size}</text>}
+                      {buyer && <text className="plot-buyer" x={x} y={y + (q.size && sfs >= 4 ? fs * 0.62 + sfs * 0.5 : fs * 0.5) + buyer.fs * 0.8} fontSize={buyer.fs} fontWeight="700" dominantBaseline="middle">{buyer.text}</text>}
                     </g>
                   )}
                 </g>
@@ -375,7 +377,7 @@ const sceneShape = (solved, divided) => {
   const big = Math.max(solved.width, solved.depth), u = SIDE_UNITS[solved.shape.unit];
   const at = q => ({ x: (q.x - solved.width / 2) / big, z: (q.y - solved.depth / 2) / big });
   return { pts: solved.pts.map(at), ...(divided ? { free: divided.free && divided.free.map(at), layouts: divided.layouts.map(l => ({ label: `${l.label} · ${l.plots?.length ? plotsText(l.plots) : l.areaText}`, color: l.color, current: l.current, pts: l.pts.map(at), tag: at(polyCentre(l.pts)),
-    roads: (l.roads || []).map(q => q.map(at)), plots: (l.plots || []).map(q => ({ number: q.number, ghost: q.ghost, highlight: q.highlight, label: q.label, color: q.highlight ? q.color : q.tint, opacity: q.tintOpacity, angle: q.angle, pts: q.pts.map(at) })) })) } : {}), edges: shapeEdges(solved).map(g => ({ key: g.key, len: g.len / big, mid: at(g.mid), nx: g.nx, nz: g.ny, ra: g.ra, rb: g.rb, label: `${SIDE_NAME[g.key]} ${number(r2(g.len))} ${u.short}` })) };
+    roads: (l.roads || []).map(q => q.map(at)), plots: (l.plots || []).map(q => ({ number: q.number, buyer: q.buyer, ghost: q.ghost, highlight: q.highlight, label: q.label, color: q.highlight ? q.color : q.tint, opacity: q.tintOpacity, angle: q.angle, pts: q.pts.map(at) })) })) } : {}), edges: shapeEdges(solved).map(g => ({ key: g.key, len: g.len / big, mid: at(g.mid), nx: g.nx, nz: g.ny, ra: g.ra, rb: g.rb, label: `${SIDE_NAME[g.key]} ${number(r2(g.len))} ${u.short}` })) };
 };
 
 /** The land preview over the whole page. Esc or Close goes back to where it was opened. */

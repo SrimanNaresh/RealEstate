@@ -48,6 +48,8 @@ export const PLOT_COLORS = {
 export const saleStatus = p => p?.sale_status || p?.status;
 /** Taken by a customer: shown solid on the drawings. */
 export const TAKEN = ['BOOKED', 'SOLD', 'REGISTERED'];
+/** The customer who has a booked or sold plot, for the drawings; null while it is free. */
+export const buyerOf = p => (TAKEN.includes(p?.status) && String(p.customer_name || '').trim()) || null;
 
 export const PAYMENT_MODES = ['CASH', 'UPI', 'NEFT_RTGS', 'IMPS', 'CHEQUE', 'BANK_TRANSFER', 'OTHER'];
 export const COMM_MODES = ['CALL', 'WHATSAPP', 'MEETING', 'VISIT', 'EMAIL', 'SMS', 'OTHER'];

@@ -6,9 +6,10 @@ import { ProjectLand3D } from './Land3D.jsx';
 import PlotPlan from './PlotPlan.jsx';
 import { useAsync } from './ui.jsx';
 
-/** plots: plot records with at least id, layout_id, project_id, site_number (as /plots/:id returns). */
-export function PlotLocationView({ plots }) {
-  const projectId = plots[0]?.project_id;
+/** plots: plot records with at least id, layout_id, project_id, site_number (as /plots/:id returns).
+ *  planOnly: only the layout's plot plan, without the project's land above it (the Sell plot page). */
+export function PlotLocationView({ plots, planOnly = false }) {
+  const projectId = planOnly ? null : plots[0]?.project_id;
   const { data: project } = useAsync(() => (projectId ? api.get(`/projects/${projectId}`) : Promise.resolve(null)), [projectId]);
   if (!plots.length) return null;
 
@@ -47,9 +48,9 @@ export function PlotLocationView({ plots }) {
 }
 
 /** Same, starting from plot ids (fetches each plot). */
-export default function PlotLocation({ plotIds }) {
+export default function PlotLocation({ plotIds, planOnly }) {
   const key = (plotIds || []).join(',');
   const { data } = useAsync(() => (key ? Promise.all(plotIds.map(id => api.get(`/plots/${id}`))) : Promise.resolve([])), [key]);
   if (!data?.length) return null;
-  return <PlotLocationView plots={data} />;
+  return <PlotLocationView plots={data} planOnly={planOnly} />;
 }

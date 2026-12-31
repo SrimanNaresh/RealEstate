@@ -30,7 +30,7 @@ export default function SellPlot() {
   const plotsRes = useAsync(() => (projectId ? api.get('/plots', { project_id: projectId, statuses: 'AVAILABLE,UNDER_FOLLOWUP,HOLD', all: '1' }) : Promise.resolve(null)), [projectId]);
   const plots = Array.isArray(plotsRes.data) ? plotsRes.data : plotsRes.data?.data || [];
   const plot = plots.find(p => same(p.id, plotSel));
-  const [price, setPrice] = useState({ rate: null, discount: '' }); // rate null: the plot's own
+  const [price, setPrice] = useState({ rate: null, discount: '' }); // rate null: the plot's own; discount: % of the plot value
   const [isNew, setIsNew] = useState(canAdd);
   const [customer, setCustomer] = useState(NEW_CUSTOMER);
   const [picked, setPicked] = useState({ id: null, text: '' });
@@ -43,7 +43,8 @@ export default function SellPlot() {
 
   const rate = price.rate ?? (plot ? Number(plot.special_rate || plot.standard_rate) : '');
   const gross = plot ? round2(Number(plot.area_sqft) * (Number(rate) || 0)) : 0;
-  const total = round2(gross - (Number(price.discount) || 0));
+  const pct = Number(price.discount) || 0, discount = round2((gross * pct) / 100); // saved in ₹, like every booking
+  const total = round2(gross - discount);
   const paid = round2(Number(pay.initial_amount) || 0), balance = round2(total - paid);
   const needsRef = paid > 0 && !['CASH', 'OTHER'].includes(pay.payment_mode);
   const byLayout = new Map();
@@ -53,7 +54,7 @@ export default function SellPlot() {
   // what still stops the sale, said before it is sent
   const problem = !plot ? 'Choose the plot to sell.'
     : !(Number(rate) > 0) ? 'Enter the rate per sq.ft.'
-      : total < 0 ? 'The discount is more than the plot value.'
+      : pct < 0 || pct > 100 ? 'The discount must be between 0 and 100%.'
         : isNew ? (!customer.name.trim() ? 'Enter the customer name.' : !/^(\+91[-\s]?)?[6-9]\d{9}$/.test(customer.mobile.trim()) ? 'Enter a valid 10-digit mobile number.' : null)
           : !picked.id ? 'Choose the customer.' : null;
   const payProblem = !more.booking_date ? 'Enter the booking date.' : paid < 0 ? 'The initial amount cannot be negative.' : balance < 0 ? 'The initial amount is more than the sale value.'
@@ -65,7 +66,7 @@ export default function SellPlot() {
     setBusy(true); setErr(null);
     try {
       const r = await api.post('/sales', {
-        plot_id: plot.id, booking_date: more.booking_date, rate: Number(rate), discount: Number(price.discount) || 0,
+        plot_id: plot.id, booking_date: more.booking_date, rate: Number(rate), discount,
         ...(isNew ? { customer } : { customer_id: picked.id }),
         initial_amount: paid || null, ...(paid > 0 ? { payment_mode: pay.payment_mode, reference_number: pay.reference_number.trim() || null, bank_name: pay.bank_name.trim() || null, instrument_date: pay.payment_mode === 'CHEQUE' ? pay.instrument_date || null : null } : {}),
         payment_terms: more.payment_terms.trim() || null, remarks: more.remarks.trim() || null, ...over,
@@ -94,7 +95,7 @@ export default function SellPlot() {
                   </optgroup>)}
                 </select></Field>
               <Field label="Rate (₹ per sq.ft)" required><input type="number" min="0" step="any" className="input" value={rate} disabled={!plot} onChange={e => setPrice(x => ({ ...x, rate: e.target.value }))} /></Field>
-              <Field label="Discount (₹)">{input(price, setPrice, 'discount', { type: 'number', min: 0, step: 'any', placeholder: '0', disabled: !plot })}</Field>
+              <Field label="Discount (%)" hint={plot && pct > 0 && pct <= 100 ? `${money(discount)} off ${money(gross)}` : undefined}>{input(price, setPrice, 'discount', { type: 'number', min: 0, max: 100, step: 'any', placeholder: '0', disabled: !plot })}</Field>
             </div>
             {start && !plot && !plotsRes.loading && plotsRes.data && same(plotSel, start) && <div className="alert warn mt" style={{ marginBottom: 0 }}>Plot {linked.data?.plot_label} is not free to sell.</div>}
           </section>
@@ -138,7 +139,7 @@ export default function SellPlot() {
           <h2>Summary</h2>
           {!plot ? <p className="muted">Choose a plot to see its price.</p> : <div className="stack mt">
             {row(<>Plot {plot.plot_label}<div className="small muted">{plot.layout_name} · {number(plot.area_sqft)} sq.ft × {money(rate)}</div></>, money(gross))}
-            {Number(price.discount) > 0 && row('Discount', `− ${money(price.discount)}`)}
+            {pct > 0 && row(`Discount (${number(pct)}%)`, `− ${money(discount)}`)}
             {row('Sale value', money(total), true)}
             {row(<>Initial amount{paid > 0 && <div className="small muted">{label(pay.payment_mode)}</div>}</>, money(paid))}
             {row('Balance', money(balance), true)}
@@ -156,7 +157,7 @@ export default function SellPlot() {
         </aside>
       </form>
       {/* outside the form: its own buttons must not send the sale */}
-      {plot && <PlotLocation plotIds={[plot.id]} />}
+      {plot && <PlotLocation plotIds={[plot.id]} planOnly />}
     </>
   );
 }

@@ -190,6 +190,14 @@ export function facingArrow(side, w, h, top, bottom, edge = 0, lift = 0) {
   const half = up ? s * 0.95 : s, y = side === 'E' || side === 'W' ? top / 2 : south ? h - lift - edge - half : edge + half;
   return { x: up ? w / 2 : side.includes('E') ? w - edge - s * 0.98 : edge + s * 0.98, y, deg: TURN[side], s };
 }
+/** A customer's name on a plot `width` wide: { text, fs }, smaller to fit, then cut short; null when there is no room to read it. */
+export function fitName(name, width, max, min) {
+  if (!name || max < min) return null;
+  const fs = Math.min(max, width / (name.length * 0.58));
+  if (fs >= min) return { text: name, fs };
+  const n = Math.floor(width / (min * 0.58));
+  return n >= 4 ? { text: `${name.slice(0, n - 1).trim()}…`, fs: min } : null;
+}
 /** Outline of that arrow around its middle, pointing north (y down). */
 export const arrowPoints = s => [[0, -0.85], [0.7, 0.15], [0.25, 0.15], [0.25, 0.85], [-0.25, 0.85], [-0.25, 0.15], [-0.7, 0.15]].map(([x, y]) => [x * s, y * s]);
 
@@ -283,6 +291,21 @@ const SIDE_OF = { NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W' }, FACE_OF = { N:
 const onRoad = (q, k, W, D, roads) => roads.includes(k) && ({ N: q.z, S: D - q.z - q.d, W: q.x, E: W - q.x - q.w })[k] < 0.5;
 /** The road sides a plot lies along: ['N', 'W'] for one on the corner of the north and west roads. */
 export const roadsAt = (q, W, D, roads) => ['N', 'E', 'S', 'W'].filter(k => onRoad(q, k, W, D, roads));
+/**
+ * Turns the new plots whose front is on no road to a road they lie along, if any: the side the layout faces first, else north, east,
+ * south, west. The plot keeps its place; its breadth is the side along its new front.
+ */
+export function turnToRoads(placed, W, D, roads, facing = null) {
+  placed.forEach(q => {
+    if (q.kind === 'existing' || !SIDE_OF[q.facing]) return;
+    if (frontOnRoad(q, W, D, roads)) return;
+    const at = roadsAt(q, W, D, roads), k = at.includes(facing) ? facing : at[0];
+    if (!k) return;
+    const quarter = (k === 'N' || k === 'S') !== (q.facing === 'NORTH' || q.facing === 'SOUTH');
+    if (quarter && q.sz) q.sz = { w: q.sz.d, d: q.sz.w };
+    q.facing = FACE_OF[k];
+  });
+}
 /**
  * Turns one new plot to the facing chosen for it. The plot keeps its place; its breadth is always the side along its front, so breadth
  * and length change places when it turns a quarter (size: { w: breadth, d: length }). A corner facing (North East …) is only its name:

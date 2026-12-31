@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { DEFAULT_ROAD_FT, archAtGate, archSize, itemBox, parkSqft, WALK_COLOR, roadStrip } from '../lib/siteFeatures.js';
-import { arrowPoints, facingArrow, plotSide } from '../lib/plotPlan.js';
+import { arrowPoints, facingArrow, fitName, plotSide } from '../lib/plotPlan.js';
 
 const S = 100; // plot side, scene units
 const B = 150; // terrain block side
@@ -60,15 +60,17 @@ function plotGrassTexture() {
   return t;
 }
 
-/** Plot number painted on the ground, with the facing letter under it. */
-function numberTexture(num, facing, ghost) {
+/** Plot number painted on the ground, with the facing letter and the customer's name under it. */
+function numberTexture(num, facing, ghost, buyer = null) {
   const c = document.createElement('canvas'); c.width = 256; c.height = 128;
   const g = c.getContext('2d');
   g.textAlign = 'center'; g.textBaseline = 'middle';
   g.fillStyle = ghost ? 'rgba(30,45,22,.45)' : 'rgba(18,30,12,.9)';
   g.font = `700 ${String(num).length > 3 ? 58 : 76}px Inter, "Segoe UI", system-ui, sans-serif`;
-  g.fillText(String(num), 128, facing ? 52 : 64);
-  if (facing) { g.font = '600 30px Inter, "Segoe UI", system-ui, sans-serif'; g.fillText(facing, 128, 104); }
+  g.fillText(String(num), 128, buyer ? 38 : facing ? 52 : 64);
+  if (facing) { g.font = `600 ${buyer ? 24 : 30}px Inter, "Segoe UI", system-ui, sans-serif`; g.fillText(facing, 128, buyer ? 78 : 104); }
+  const name = fitName(buyer, 248, 30, 18);
+  if (name) { g.font = `700 ${name.fs}px Inter, "Segoe UI", system-ui, sans-serif`; g.lineWidth = 5; g.strokeStyle = 'rgba(18,30,12,.75)'; g.strokeText(name.text, 128, 108); g.fillStyle = '#ffffff'; g.fillText(name.text, 128, 108); }
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
   return t;
 }
@@ -242,7 +244,7 @@ export default function LandScene({ sideFt, areas = [], free = { x0: 0, x1: 1, z
         scene.add(new THREE.LineLoop(g, new THREE.LineBasicMaterial({ color: q.highlight ? '#ffb703' : '#ffffff' })));
         const w = Math.hypot(b[0] - a[0], b[1] - a[1]), h = Math.hypot(d[0] - b[0], d[1] - b[1]), tw = Math.min(w * 0.7, h * 1.1);
         if (q.number && tw > 0.4 && l.plots.length <= 600) {
-          const decal = new THREE.Mesh(new THREE.PlaneGeometry(tw, tw / 2), new THREE.MeshBasicMaterial({ map: track(numberTexture(q.number, '', q.ghost)), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 }));
+          const decal = new THREE.Mesh(new THREE.PlaneGeometry(tw, tw / 2), new THREE.MeshBasicMaterial({ map: track(numberTexture(q.number, '', q.ghost, q.buyer)), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 }));
           decal.rotation.set(-Math.PI / 2, 0, -Math.atan(Math.tan(q.angle))); decal.position.set(mx, 0.26, mz); scene.add(decal); // along the rows, never upside down from the south
         }
         if (q.highlight && q.label) { const t = label(q.label, { bg: q.color, fg: '#fff', h: 0.05 }); t.position.set(mx, 7, mz); t.renderOrder = 15; scene.add(t); }
@@ -342,7 +344,7 @@ export default function LandScene({ sideFt, areas = [], free = { x0: 0, x1: 1, z
           const tw = Math.min(pw * 0.7, pd * 1.1), th = tw / 2;
           if (tw > 0.4) {
             const decal = new THREE.Mesh(new THREE.PlaneGeometry(tw, th), new THREE.MeshBasicMaterial({
-              map: track(numberTexture(p.number, p.facingShort, p.ghost)), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 }));
+              map: track(numberTexture(p.number, p.facingShort, p.ghost, p.buyer)), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 }));
             decal.rotation.x = -Math.PI / 2; decal.position.set((x0 + x1) / 2, 0.16, (z0 + z1) / 2); scene.add(decal);
           }
         }

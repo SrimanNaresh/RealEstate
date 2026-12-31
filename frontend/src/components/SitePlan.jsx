@@ -3,7 +3,7 @@
 // Takes the same inputs as LandScene (fractions of the land's side, x: west → east, z: north → south).
 import { useEffect, useRef, useState } from 'react';
 import { DEFAULT_ROAD_FT, archAtGate, archSize, gatePoint, itemBox, parkSqft, SQFT_PER_CENT, WALK_COLOR, roadStrip } from '../lib/siteFeatures.js';
-import { arrowPoints, facingArrow, plotSide } from '../lib/plotPlan.js';
+import { arrowPoints, facingArrow, fitName, plotSide } from '../lib/plotPlan.js';
 
 const U = 1000; // the land's side in drawing units
 const PAD = 50, MAIN = 70; // margin round the land; extra room on a side with a road
@@ -330,6 +330,11 @@ export default function SitePlan({ sideFt, areas = [], plan = null, free = null,
           const solid = !p.ghost && !p.highlight && p.tint && (p.tintOpacity ?? 0.5) > 0.7;
           const ink = p.highlight || solid ? '#fff' : p.ghost ? '#8a7a5c' : INK;
           const nfs = Math.min(w * 0.3, h * 0.28, 30), dfs = Math.min(w * 0.165, h * 0.16, nfs * 0.6);
+          // the customer's name: under the size, or above the number where the arrow or the layout's name is below
+          const tag = tags.find(t => t.x0 < x0 + w && t.x1 > x0 && t.y0 < y0 + h && t.y1 > y0 + h * 0.75), side = plotSide(p), sized = p.size && dfs >= 4;
+          const up = h / 2 - (nfs >= 4 ? nfs * 0.5 : 0) - (sized ? dfs * 0.7 : 0), down = h / 2 - (sized ? nfs * 0.62 + dfs * 0.55 : nfs >= 4 ? nfs * 0.5 : 0);
+          const buyer = fitName(p.buyer, w * 0.9, Math.min(dfs * 1.35, h * 0.16), Math.max(4.5, Math.min(dfs, h * 0.16))), line = buyer ? buyer.fs * 1.35 : 0;
+          const above = buyer && (side?.includes('S') || (tag && y0 + h - down + line > tag.y0));
           return (
             <g key={i}>
               <title>{p.title || `Plot ${p.number}`}</title>
@@ -349,11 +354,10 @@ export default function SitePlan({ sideFt, areas = [], plan = null, free = null,
                 <text x={x0 + w / 2} y={y0 + h / 2 + nfs * 0.62} fontSize={dfs} fill={ink} textAnchor="middle" dominantBaseline="middle">
                   {p.size}{p.facingShort ? ` · ${p.facingShort}` : ''}</text>
               )}
+              {buyer && <text className="plot-buyer" x={x0 + w / 2} y={above ? y0 + up - line * 0.55 : y0 + h - down + line * 0.6} fontSize={buyer.fs} fontWeight="700" fill={ink} textAnchor="middle" dominantBaseline="middle">{buyer.text}</text>}
               {(() => { // an arrow pointing to the road or direction the plot faces
-                const side = plotSide(p), sized = p.size && dfs >= 4, half = nfs >= 4 ? nfs * 0.5 : 0;
-                const tag = tags.find(t => t.x0 < x0 + w && t.x1 > x0 && t.y0 < y0 + h && t.y1 > y0 + h * 0.75);
-                const fit = lift => facingArrow(side, w, h, h / 2 - half - (sized ? dfs * 0.7 : 0), h / 2 - (sized ? nfs * 0.62 + dfs * 0.55 : half), clamp(Math.min(w, h) * 0.13, 2, 9), lift);
-                const above = tag && fit(y0 + h - tag.y0), ar = above?.s >= 4 ? above : fit(0); // no room above the name: at the edge as usual
+                const fit = lift => facingArrow(side, w, h, up - (above ? line : 0), down - (above ? 0 : line), clamp(Math.min(w, h) * 0.13, 2, 9), lift);
+                const clear = tag && fit(y0 + h - tag.y0), ar = clear?.s >= 4 ? clear : fit(0); // no room above the layout's name: at the edge as usual
                 if (!ar || ar.s < 2.5) return null;
                 return <path className="plot-arrow" data-facing={side} transform={`translate(${x0 + ar.x} ${y0 + ar.y}) rotate(${ar.deg})`} d={`M${arrowPoints(ar.s).map(q => q.join(' ')).join(' L')} Z`}
                   fill={p.highlight || solid ? '#fff' : side.includes('N') || side === 'E' ? '#1a7f37' : '#b26a00'} stroke={p.highlight || solid ? '#5a2d00' : '#fff'} strokeWidth={Math.max(0.8, ar.s / 10)} strokeLinejoin="round" />;
