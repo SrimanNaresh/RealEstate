@@ -6,7 +6,7 @@ import { SQFT_PER_UNIT, dateOnly, number } from '../lib/format.js';
 import { SIDES, SIDE_UNITS, cents, divideShape, polyCentre, readShape, shapeEdges, solveShape } from '../lib/landShape.js';
 import { hasToFit, packPlots } from '../lib/landPlots.js';
 import { fitName, freeNumbers, readView, saveView } from '../lib/plotPlan.js';
-import { SceneBoundary, TiltView } from './Land3D.jsx';
+import { BesidePlan, SceneBoundary, TiltView } from './Land3D.jsx';
 import { ROAD, Tree, rng } from './SitePlan.jsx';
 
 const LandScene = lazy(() => import('./LandScene.jsx'));
@@ -405,7 +405,7 @@ function LandFullPage({ onClose, ...land }) {
 /** The land's own shape, shown like the Total area preview (Land3D): site plan / 3D scene and the figures under it. area + unit: the total area as saved.
  * layouts: the project's layouts (landGeometry strips), drawn inside the land by their exact areas. plots: what to place in them (divideLand). summary: shown above the drawing.
  * planHeight / compact: for a form's side panel (the drawing's height; without the figures). onClose: given when it fills the page (LandFullPage). */
-export function LandShapeView({ shape, area, unit, roadSides, entrance, title = 'Preview of the land', height: inlineH = 380, planHeight = null, compact = false, layouts = null, plots = null, summary = null, onClose = null }) {
+export function LandShapeView({ shape, area, unit, roadSides, entrance, title = 'Preview of the land', height: inlineH = 380, planHeight = null, compact = false, layouts = null, plots = null, summary = null, onClose = null, side = null }) {
   const height = onClose ? '100%' : inlineH; // on the full page: whatever is left of the screen
   const [full, setFull] = useState(false);
   const solved = solveShape(shape);
@@ -442,6 +442,7 @@ export function LandShapeView({ shape, area, unit, roadSides, entrance, title = 
           Try fewer or smaller plots.
         </div>
       )}
+      <BesidePlan side={side}>
       <div className="land3d-stage">
         {view === 'plan' ? <LandShapePlan solved={solved} divided={divided} roadSides={roadSides} entrance={entrance} height={onClose ? height : planHeight || Math.max(height, 560)} resetKey={resetKey} />
           : noGl ? <TiltView height={onClose ? Math.max(320, window.innerHeight - 200) : height} resetKey={resetKey} compassRef={compass} onRetry={() => setNoGl(false)}>
@@ -457,6 +458,7 @@ export function LandShapeView({ shape, area, unit, roadSides, entrance, title = 
         {view === '3d' && <div className="land3d-compass" aria-hidden="true"><div ref={compass}><span>N</span></div></div>}
         <div className="land3d-hint">{view === 'plan' ? 'Scroll or +/− to zoom · drag to move · double-click to reset' : noGl ? 'Drag to turn and tilt · scroll to zoom · double-click to reset' : 'Drag to rotate · scroll to zoom · right-drag to move'}</div>
       </div>
+      </BesidePlan>
       {divided && (
         <div className="land3d-legend">
           {divided.layouts.map(l => <span key={l.n}><i style={{ background: l.color }} />{l.current ? <strong>{l.label}</strong> : l.label}{l.name ? ` · ${l.name}` : ''} · {l.areaText}{l.plots?.length ? ` · ${plotsText(l.plots)}` : ''}</span>)}

@@ -9,6 +9,7 @@ import { paginate, sortClause, Where } from '../utils/query.js';
 import { maybeExport } from '../utils/export.js';
 import { signedDownloadUrl } from './files.js';
 import { SQFT_PER_UNIT, toSqft, assertLayoutFitsProject, assertLayoutParts, assertProjectCoversLayouts, assertSaleableCoversPlots, layoutArea, projectArea } from '../services/area.js';
+import { withAccess } from '../services/plotPlan.js';
 import { plotLabel } from '../services/plotNumbers.js';
 import { saleStatusSql } from '../services/common.js';
 
@@ -258,6 +259,9 @@ const layoutSchema = z.object({
   facing: optEnum(['N', 'E', 'S', 'W']), road_sides: zs.str(20),
   layouts_count: z.preprocess(v => (v === '' || v === undefined ? null : v), z.coerce.number().int().min(1).max(50).nullable()).optional(),
   site_features: siteFeatures,
+  // each part's split, facing and road sides as chosen under the plan, kept in layouts.plot_plan.access. Left out = unchanged.
+  layout_access: z.array(z.object({ dir: optEnum(['horizontal', 'vertical']), facing: optEnum(['N', 'E', 'S', 'W']),
+    roads: z.string().max(20).nullable().optional().transform(v => (v === null || v === undefined ? null : roadSides(v) || '')) })).max(50).optional(),
 });
 // Create: the code may be left blank and is then generated (see nextLayoutCode).
 const layoutCreateSchema = layoutSchema.extend({ layout_code: zs.str(30) });
@@ -305,8 +309,8 @@ r.post('/layouts', requirePerm('layouts.create'), ah(async (req, res) => {
     await assertLayoutFitsProject(tx, b); // also locks the project row, so two creates cannot take the same code
     if (!b.layout_code) b.layout_code = await nextLayoutCode(tx, b.project_id);
     await saveSiteFeatures(tx, b, req.tenantId);
-    return tx.one(`INSERT INTO layouts(tenant_id,project_id,layout_code,name,total_area,saleable_area,road_area,park_area,common_area,area_unit,remarks,facing,road_sides,layouts_count,created_by)
-      OUTPUT inserted.* VALUES (@t,@p,@c,@n,@ta,@sa,@ra,@pa,@ca,@au,@rm,@fc,@rs,@lc,@u)`, { ...lParams(b), t: req.tenantId, u: req.user.id });
+    return tx.one(`INSERT INTO layouts(tenant_id,project_id,layout_code,name,total_area,saleable_area,road_area,park_area,common_area,area_unit,remarks,facing,road_sides,layouts_count,plot_plan,created_by)
+      OUTPUT inserted.* VALUES (@t,@p,@c,@n,@ta,@sa,@ra,@pa,@ca,@au,@rm,@fc,@rs,@lc,@pp,@u)`, { ...lParams(b), pp: withAccess(null, b.layout_access), t: req.tenantId, u: req.user.id });
   });
   await audit(req, 'CREATE', 'layout', row.id, null, b);
   res.status(201).json(row);
@@ -348,8 +352,9 @@ r.put('/layouts/:id', requirePerm('layouts.edit'), ah(async (req, res) => {
     await assertLayoutFitsProject(tx, b, before.id);
     await assertSaleableCoversPlots(tx, before.id, b);
     await saveSiteFeatures(tx, b, req.tenantId);
+    const now = await tx.one('SELECT plot_plan FROM layouts WITH (UPDLOCK, ROWLOCK) WHERE id=@l', { l: before.id });
     await tx.exec(`UPDATE layouts SET project_id=@p, layout_code=@c, name=@n, total_area=@ta, saleable_area=@sa, road_area=@ra, park_area=@pa, common_area=@ca,
-      area_unit=@au, remarks=@rm, facing=@fc, road_sides=@rs, layouts_count=@lc, updated_at=SYSUTCDATETIME(), updated_by=@u WHERE id=@id AND tenant_id=@t`, { ...lParams(b), id: before.id, t: req.tenantId, u: req.user.id });
+      area_unit=@au, remarks=@rm, facing=@fc, road_sides=@rs, layouts_count=@lc, plot_plan=@pp, updated_at=SYSUTCDATETIME(), updated_by=@u WHERE id=@id AND tenant_id=@t`, { ...lParams(b), pp: b.layout_access === undefined ? now?.plot_plan ?? null : withAccess(now?.plot_plan, b.layout_access), id: before.id, t: req.tenantId, u: req.user.id });
   });
   await audit(req, 'UPDATE', 'layout', before.id, before, b);
   res.json({ ok: true });

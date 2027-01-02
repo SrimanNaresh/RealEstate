@@ -144,9 +144,11 @@ function useSchemaForm(fields, initial, onSubmit, onDone, onMissing) {
  * addAnotherLabel adds a second button: onSubmit(values, again) is called with a truthy `again`,
  * and the form is cleared back to `initial` afterwards instead of leaving the page.
  * summary(values, setValues) renders live feedback (e.g. area checks) above the buttons.
- * side(values, setValues): a panel beside the fields (the fields go in one column on the left, the panel stays in view on the right).
+ * side(values, setValues, slot): a panel beside the fields (the fields go on the left in sideColumns columns, the panel stays in view on the right).
+ *   slot: an element under the fields where the panel can put settings of its own (createPortal); null on the first render.
  */
-export function FormPage({ fields, initial = {}, onSubmit, onCancel, submitLabel = 'Save', intro, columns = 4, addAnotherLabel, againValues, finish, summary, side, tabs, extraTabs = [] }) {
+export function FormPage({ fields, initial = {}, onSubmit, onCancel, submitLabel = 'Save', intro, columns = 4, addAnotherLabel, againValues, finish, summary, side, sideColumns = 1, tabs, extraTabs = [] }) {
+  const [slot, setSlot] = useState(null);
   // tabs: each heading field starts a tab of its own; extraTabs [{key, label, render(values, setValues)}] come after them
   const groups = useMemo(() => {
     if (!tabs) return [];
@@ -172,7 +174,7 @@ export function FormPage({ fields, initial = {}, onSubmit, onCancel, submitLabel
   const at = tabKeys.indexOf(tab);
   reached.current = Math.max(reached.current, at);
   const buttons = (
-    <div className="row mt" style={{ justifyContent: tabs ? 'center' : 'flex-end', gap: 8 }}>
+    <div className="row mt form-buttons" style={{ justifyContent: tabs ? 'center' : 'flex-end', gap: 8 }}>
       <button className="btn" type="button" onClick={onCancel}>Cancel</button>
       {addAnotherLabel && <button className="btn" type="button" disabled={busy} onClick={() => submit(null, again)}>{addAnotherLabel}</button>}
       <button className="btn primary" type="submit" disabled={busy}>{busy ? <Spinner /> : submitLabel}</button>
@@ -219,16 +221,17 @@ export function FormPage({ fields, initial = {}, onSubmit, onCancel, submitLabel
   // finish(values): the main button with nothing new to save; returns true when it handled it (e.g. went back to the list)
   const mainSubmit = e => { e?.preventDefault(); if (finish?.(values)) return; submit(e); };
   if (side) return (
-    <form className="card card-pad form-side" onSubmit={mainSubmit}>
+    <form className={`card card-pad form-side${sideColumns > 1 ? ' two' : ''}`} onSubmit={mainSubmit}>
       <div className="form-side-fields">
         {intro}
-        <FormFields fields={fields} values={values} setValues={setValues} errors={errs} columns={1} />
+        <FormFields fields={fields} values={values} setValues={setValues} errors={errs} columns={sideColumns} />
+        <div ref={setSlot} />
         {summary?.(values, setValues)}
         {/* beside the buttons, so a message about the save is seen where it was clicked */}
         <SeenError error={error} />
         {buttons}
       </div>
-      <div className="form-side-panel">{side(values, setValues)}</div>
+      <div className="form-side-panel">{side(values, setValues, slot)}</div>
     </form>
   );
   return (

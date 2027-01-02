@@ -20,7 +20,7 @@ const ROT = { N: 0, E: 90, S: 180, W: 270 };
 const FRONT = { NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W' };
 /** A layout's land inside the roads along its sides (all four when a.roads is not given). */
 const inner = (a, x0, y0, w, h, m) => {
-  const rs = a.roads || ALL_SIDES, has = k => (rs.includes(k) ? m : 0);
+  const rs = a.cuts || a.roads || ALL_SIDES, has = k => (rs.includes(k) ? m : 0);
   return { x: x0 + has('W'), y: y0 + has('N'), w: w - has('W') - has('E'), h: h - has('N') - has('S') };
 };
 export const ROAD = '#5d6166', LAND = '#efe8d2', PLOT = '#f3e1bd', PLOT_EDGE = '#9b7b4c', INK = '#3b2f1e';
@@ -102,7 +102,8 @@ export default function SitePlan({ sideFt, areas = [], plan = null, free = null,
       it.pos = pos; setLive(pos);
       return;
     }
-    const d = drag.current; if (!d) return;
+    const d = drag.current; if (!d) { showRoad(e); return; }
+    if (tip) setTip(null);
     const { s } = toSvg(e.clientX, e.clientY, d.v);
     setVb({ ...d.v, x: d.v.x - (e.clientX - d.x) / s, y: d.v.y - (e.clientY - d.y) / s });
   };
@@ -124,6 +125,33 @@ export default function SitePlan({ sideFt, areas = [], plan = null, free = null,
 
   const P = f => f * U;
   const unitsPerFt = U / sideFt;
+  // the width of the road under the pointer
+  const [tip, setTip] = useState(null);
+  const showRoad = e => {
+    const p = toSvg(e.clientX, e.clientY), road = roadAt(p.x / U, p.y / U), box = svg.current.getBoundingClientRect();
+    if (road) setTip({ ...road, x: e.clientX - box.left, y: e.clientY - box.top, left: e.clientX - box.left > box.width - 230, up: e.clientY - box.top > box.height - 80 });
+    else if (tip) setTip(null);
+  };
+  /** Road at a point of the land (fractions): { ft, parts: [{ label, ft }] } with what each layout along it gives, or null. */
+  const roadAt = (x, z) => {
+    const half = ((features?.roadWidthFt || DEFAULT_ROAD_FT) / 2), OPP = { N: 'S', S: 'N', E: 'W', W: 'E' }, EDGE = { N: 'z0', S: 'z1', W: 'x0', E: 'x1' };
+    const depth = (a, k) => { // ft of road the layout gives along side k
+      if (a.plotted) return a.inner ? Math.abs(a.inner[EDGE[k]] - a[EDGE[k]]) * sideFt : 0;
+      return (a.cuts || a.roads || ALL_SIDES).includes(k) ? roadStrip(half, (a.x1 - a.x0) * sideFt, (a.z1 - a.z0) * sideFt) : 0;
+    };
+    const inRow = (plan?.roads || []).find(q => q.widthFt && x >= q.x0 && x <= q.x1 && z >= q.z0 && z <= q.z1);
+    if (inRow) return { ft: inRow.widthFt, parts: [] };
+    const a = areas.find(q => x >= q.x0 && x <= q.x1 && z >= q.z0 && z <= q.z1);
+    if (!a) return null;
+    const off = { N: z - a.z0, S: a.z1 - z, W: x - a.x0, E: a.x1 - x };
+    const k = ALL_SIDES.filter(s => depth(a, s) > 0.01 && off[s] * sideFt <= depth(a, s)).sort((p, q) => off[p] - off[q])[0];
+    if (!k) return null;
+    const [t, lo, hi] = k === 'N' || k === 'S' ? [x, 'x0', 'x1'] : [z, 'z0', 'z1'];
+    const b = areas.find(q => q !== a && Math.abs(q[EDGE[OPP[k]]] - a[EDGE[k]]) < 1e-4 && t >= q[lo] && t <= q[hi]);
+    const parts = [a, b].filter(Boolean).map(q => ({ label: q.label, ft: depth(q, q === a ? k : OPP[k]) })).filter(q => q.ft > 0.01);
+    return { ft: parts.reduce((s, q) => s + q.ft, 0), parts };
+  };
+  const widthText = ft => `${fmt(Math.round(ft * 10) / 10)} ft (${(Math.round(ft * 30.48) / 100).toLocaleString('en-IN')} m)`;
   const roads = plan?.roads || [];
   const plots = plan?.plots || [];
   // the layout names drawn over the plots, which the arrows keep clear of
@@ -174,7 +202,7 @@ export default function SitePlan({ sideFt, areas = [], plan = null, free = null,
   return (
     <div className={`siteplan${editable ? ' editable' : ''}`} style={{ height }} onDragOver={onDragOver} onDrop={onDrop}>
       <svg ref={svg} viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`} preserveAspectRatio="xMidYMid meet" width="100%" height="100%"
-        onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerLeave={onUp} onDoubleClick={() => setVb(VB0)}
+        onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerLeave={() => { onUp(); setTip(null); }} onDoubleClick={() => setVb(VB0)}
         style={{ cursor: drag.current ? 'grabbing' : 'grab', touchAction: 'none' }} fontFamily="Inter, 'Segoe UI', system-ui, sans-serif">
         {/* surroundings */}
         <rect x={-3000} y={-3000} width={7000} height={7000} fill="#dde8c6" />
@@ -228,10 +256,10 @@ export default function SitePlan({ sideFt, areas = [], plan = null, free = null,
           }
           const m = roadStrip(halfRoad, w, h);
           const q = inner(a, x0, y0, w, h, m);
-          const rs = a.roads || ALL_SIDES;
+          const rs = a.cuts || a.roads || ALL_SIDES; // the main road lies outside the land
           return (
             <g key={i}>
-              {/* a road along each side the layout connects to; plain boundary elsewhere */}
+              {/* the roads inside the land, between layouts; plain boundary elsewhere */}
               {rs.includes('N') && <rect x={x0} y={y0} width={w} height={m} fill={ROAD} />}
               {rs.includes('S') && <rect x={x0} y={y0 + h - m} width={w} height={m} fill={ROAD} />}
               {rs.includes('W') && <rect x={x0} y={y0} width={m} height={h} fill={ROAD} />}
@@ -421,15 +449,20 @@ export default function SitePlan({ sideFt, areas = [], plan = null, free = null,
           const { fs, tw, cy } = nameTag(a, y0, w, h);
           const lines = a.plotted ? [] : [
             [a.sub, a.facing && `Faces ${SIDE_NAME[a.facing]}`].filter(Boolean).join(' · '),
-            a.roads && `Road on ${a.roads.length ? a.roads.map(k => SIDE_NAME[k]).join(', ') : 'no side'}`,
+            a.roads?.length > 0 && `Road on ${a.roads.map(k => SIDE_NAME[k]).join(', ')}`,
           ].filter(Boolean);
           const sfs = Math.min(fs * 0.72, (w * 0.9) / (Math.max(0, ...lines.map(t => t.length)) * 0.6 || 1));
-          // facing: an arrow on the inside of the side the layout faces, pointing out of it
+          // facing: an arrow on the inside of the side the layout faces, pointing out of it; for east and west just above the
+          // layout's name, and for south beside the text where a short layout leaves no room under it
           const q = inner(a, x0, y0, w, h, roadStrip(halfRoad, w, h));
           const as = clamp(Math.min(q.w, q.h) / 9, 8, 26);
+          const mid = x0 + w / 2, overName = Math.max(q.y + as * 0.8, cy - fs * 0.85 - as * 0.95);
+          const textEnd = sfs >= 6 && h > fs * 2.6 + lines.length * sfs * 2.6 && lines.length ? cy + fs * 1.2 + sfs * (1.5 + (lines.length - 1) * 1.35) : cy + fs * 0.85;
+          const textW = Math.max(tw, sfs * 0.6 * Math.max(0, ...lines.map(t => t.length)));
+          const southX = q.y + q.h - as * 2.05 < textEnd && mid + textW / 2 + as * 1.8 < q.x + q.w ? mid + textW / 2 + as : q.x + q.w / 2;
           const tip = a.facing && !a.plotted && q.w > as * 3 && q.h > as * 3 && {
-            N: [q.x + q.w / 2, q.y + as * 0.35], S: [q.x + q.w / 2, q.y + q.h - as * 0.35],
-            E: [q.x + q.w - as * 0.35, q.y + q.h / 2], W: [q.x + as * 0.35, q.y + q.h / 2],
+            N: [q.x + q.w / 2, q.y + as * 0.35], S: [southX, q.y + q.h - as * 0.35],
+            E: [mid + as * 0.85, overName], W: [mid - as * 0.85, overName],
           }[a.facing];
           return (
             <g key={i}>
@@ -504,6 +537,12 @@ export default function SitePlan({ sideFt, areas = [], plan = null, free = null,
         </g>
         {noLand && !free && <text x={U / 2} y={U / 2} fontSize="20" fill={INK} textAnchor="middle">{fmt(Math.round(sideFt * sideFt))} sq.ft</text>}
       </svg>
+      {tip && (
+        <div className="siteplan-tip" role="tooltip" style={{ left: tip.x, top: tip.y, transform: `translate(${tip.left ? 'calc(-100% - 12px)' : '14px'}, ${tip.up ? 'calc(-100% - 8px)' : '14px'})` }}>
+          <strong>Road width: {widthText(tip.ft)}</strong>
+          {tip.parts.length > 1 && (Math.abs(tip.parts[0].ft - tip.parts[1].ft) < 0.05 ? <span>{widthText(tip.parts[0].ft)} from each layout</span> : tip.parts.map(q => <span key={q.label}>{q.label}: {widthText(q.ft)}</span>))}
+        </div>
+      )}
       <div className="siteplan-zoom">
         <button type="button" className="btn sm" onClick={() => zoom(1 / 1.4)} aria-label="Zoom in">+</button>
         <button type="button" className="btn sm" onClick={() => zoom(1.4)} aria-label="Zoom out">−</button>

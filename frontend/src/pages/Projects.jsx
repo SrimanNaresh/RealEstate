@@ -320,7 +320,15 @@ export function ProjectDetail() {
         </div>
       )}
       {tab === 'overview' && (
-        <div className="card card-pad">
+        <details className="card card-pad summary-card">
+          <summary>
+            <span className="summary-card-text">
+              <h2>Project details</h2>
+              <span className="small muted">Location, revenue details, approvals and registration</span>
+            </span>
+            <span className="summary-card-caret" aria-hidden="true"><Icon name="chevron" size={20} /></span>
+          </summary>
+          <div className="mt" />
           <DL items={[
             ['Type', p.project_type], ['Total area', p.total_area ? `${number(p.total_area)} ${label(p.area_unit)}` : null],
             ['Land sides', (x => x && `North ${number(x.n)}, East ${number(x.e)}, South ${number(x.s)}, West ${number(x.w)} ${SIDE_UNITS[x.unit].short}${x.d ? `, diagonal ${number(x.d)} ${SIDE_UNITS[x.unit].short}` : ''}`)(readShape(p.land_shape))],
@@ -355,7 +363,7 @@ export function ProjectDetail() {
           ]} />
           {p.description && <p className="mt">{p.description}</p>}
           {total > 0 && <div className="mt"><div className="stackbar">{p.plot_summary.map(s => <span key={s.status} style={{ width: `${(s.count / total) * 100}%`, background: PLOT_COLORS[s.status] }} />)}</div></div>}
-        </div>
+        </details>
       )}
       {tab === 'layouts' && (
         <div className="card">

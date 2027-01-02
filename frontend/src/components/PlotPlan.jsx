@@ -8,9 +8,9 @@ import { FACINGS, PLOT_COLORS, TAKEN, buyerOf, label, number, saleStatus, toSqft
 import { FACING_SHORT, SPLIT_SIDES, faceRoads, freeNumbers, frontOnRoad, inNumberOrder, planPlots, plotDims, readOrient, readView, roadSplit, roadsAt, saveView, siteOrder, splitFor, takenNumbers, turnPlot, turnToRoads } from '../lib/plotPlan.js';
 import SitePlan from './SitePlan.jsx';
 import { useAsync } from './ui.jsx';
-import Land3D, { TiltView, landGeometry, landShapeOf, projectLayouts, readSplits } from './Land3D.jsx';
+import Land3D, { BesidePlan, TiltView, landGeometry, landShapeOf, projectLayouts, readSplits } from './Land3D.jsx';
 import { STANDARD_SIZES, fillGaps, gridSpaces, layPlots, mixedPlans, openRects, savedPositions, savedWalk, shareSpace, splitSpaces, stretchWalkRows } from '../lib/plotSplit.js';
-import { DEFAULT_ROAD_FT, SQFT_PER_CENT, WALK_COLOR, readFeatures, roadStrip } from '../lib/siteFeatures.js';
+import { DEFAULT_ROAD_FT, SQFT_PER_CENT, WALK_COLOR, mainStrips, readFeatures, roadStrip } from '../lib/siteFeatures.js';
 import { SIDE_NAME } from '../lib/layoutAccess.js';
 
 const LandScene = lazy(() => import('./LandScene.jsx'));
@@ -79,14 +79,14 @@ export function layoutParts(l, pj) {
   let site = null;
   if (l && pj && Number(pj.total_area) > 0) {
     const siteLayouts = projectLayouts(pj, { [String(l.id).toLowerCase()]: true });
-    const geo = landGeometry({ area: Number(pj.total_area), unit: pj.area_unit || 'ACRE', layouts: siteLayouts, roadSides: pj.road_sides, entrance: pj.entrance_side, dirs: readSplits(pj.id) });
+    const geo = landGeometry({ area: Number(pj.total_area), unit: pj.area_unit || 'ACRE', layouts: siteLayouts, roadSides: pj.road_sides, entrance: pj.entrance_side, dirs: readSplits(pj.id), roadFt: readFeatures(pj.site_features).roadWidthFt || undefined });
     const mineSt = geo.strips.filter(st => String(st.layoutId).toLowerCase() === String(l.id).toLowerCase() && st.rect);
     if (mineSt.length === nParts) {
       const rw = readFeatures(pj.site_features).roadWidthFt || DEFAULT_ROAD_FT;
       parts = mineSt.map((st, i) => {
-        const r = st.rect, W = (r.x1 - r.x0) * geo.sideFt, D = (r.z1 - r.z0) * geo.sideFt, m = roadStrip(rw / 2, W, D) / geo.sideFt, has = k => (st.roads.includes(k) ? m : 0);
+        const r = st.rect, W = (r.x1 - r.x0) * geo.sideFt, D = (r.z1 - r.z0) * geo.sideFt, m = roadStrip(rw / 2, W, D) / geo.sideFt, has = k => (st.cuts.includes(k) ? m : 0);
         const inner = { x0: r.x0 + has('W'), x1: r.x1 - has('E'), z0: r.z0 + has('N'), z1: r.z1 - has('S') };
-        return { no: i + 1, n: st.n, label: `Layout ${st.n}`, rect: r, w: W, d: D, iw: (inner.x1 - inner.x0) * geo.sideFt, id: (inner.z1 - inner.z0) * geo.sideFt, inner, roads: st.roads, facing: st.facing };
+        return { no: i + 1, n: st.n, label: `Layout ${st.n}`, rect: r, w: W, d: D, iw: (inner.x1 - inner.x0) * geo.sideFt, id: (inner.z1 - inner.z0) * geo.sideFt, inner, roads: st.access, was: mainStrips(st.main, m * geo.sideFt), facing: st.facing };
       });
       site = { geo, layouts: siteLayouts };
     }
@@ -184,7 +184,7 @@ export function freePlots({ l, pj, allPlots, values, plotId = null, orient = 'ew
   const existing = others.filter(p => nParts === 1 || (Number(p.layout_part) || 1) === part).sort(siteOrder);
   const size = dims(values) || { w: 30, d: 40 };
   // saved plots still available take the size being entered too (values.resize_saved; not by default once the layout was saved as a whole)
-  const pos = savedPositions(l.plot_plan, part, partW, partD);
+  const pos = savedPositions(l.plot_plan, part, partW, partD, cur.was);
   const resizing = canResize && !!dims(values) && (values.resize_saved ?? !pos);
   const itemOf = p => {
     const d = dims(p) || { w: 0, d: 0 };
@@ -194,7 +194,7 @@ export function freePlots({ l, pj, allPlots, values, plotId = null, orient = 'ew
   const items = inNumberOrder(existing.map(itemOf).filter(it => it.w > 0),
     size, takenNumbers(others, part, nParts));
   // an internal walkway of the width entered; left blank: the one saved with the layout's plots, if any
-  const kept = savedWalk(l.plot_plan, part, partW, partD), typed = values.walkway_ft ?? null;
+  const kept = savedWalk(l.plot_plan, part, partW, partD, cur.was), typed = values.walkway_ft ?? null;
   const walkFt = values.is_irregular ? 0 : typed === null ? kept?.ft || 0 : Number(typed) >= MIN_WALK_FT ? Number(typed) : 0;
   const walkMode = typed === null && kept ? kept.mode : values.walkway_mode || 'all', pinMode = kept?.mode; // where it runs: WALK_MODES in pages/Plots.jsx
   const plan = layPlots({ pos: items.some(it => it.resized) ? null : pos, walks: kept?.rects, apartFt: pinMode === 'all' ? kept.ft : 0, walkFt, walkMode, sideFt: partW, depthFt: partD, roadFt, orient, items, fill: size, maxFill: 1000, noRoads: true, edge: Object.fromEntries((cur.roads || []).map(k => [k, true])) });
@@ -536,7 +536,7 @@ export default function PlotPlan({ values: entered, setValues, plotId, refreshKe
     const own = existing.map(p => ({ ...dims(p) || { w: 0, d: 0 }, kind: 'existing', plot: p, no: p.site_number })).filter(it => it.w > 0);
     if (mine) own.push({ ...mine, kind: 'this', no: values.site_number });
     const items = inNumberOrder(own, mine || commonDims(existing), takenNumbers(allPlots, part, nParts));
-    plan = layPlots({ pos: savedPositions(l.plot_plan, part, partW, partD), walks: savedWalk(l.plot_plan, part, partW, partD)?.rects, sideFt: partW, depthFt: partD, roadFt, orient, items, fill: mine, maxFill: 400, edge: Object.fromEntries((cur.roads || []).map(k => [k, true])) });
+    plan = layPlots({ pos: savedPositions(l.plot_plan, part, partW, partD, cur.was), walks: savedWalk(l.plot_plan, part, partW, partD, cur.was)?.rects, sideFt: partW, depthFt: partD, roadFt, orient, items, fill: mine, maxFill: 400, edge: Object.fromEntries((cur.roads || []).map(k => [k, true])) });
   }
   // no plot size entered yet: the layouts are drawn empty, without their saved plots (the figures tell how many there are)
   const waiting = adding && !autoOn && !mine && justSaved.current.ticked !== ticked;
@@ -669,7 +669,7 @@ export default function PlotPlan({ values: entered, setValues, plotId, refreshKe
       const its = inNumberOrder(saved.map(p => ({ ...dims(p) || { w: 0, d: 0 }, kind: 'existing', plot: p, no: p.site_number })).filter(it => it.w > 0),
         commonDims(saved), takenNumbers(allPlots, pt.no, nParts));
       if (!its.length) return;
-      const pp = layPlots({ pos: savedPositions(l.plot_plan, pt.no, pt.iw, pt.id), walks: savedWalk(l.plot_plan, pt.no, pt.iw, pt.id)?.rects, sideFt: pt.iw, depthFt: pt.id, roadFt, orient, items: its, edge: Object.fromEntries(pt.roads.map(k => [k, true])) });
+      const pp = layPlots({ pos: savedPositions(l.plot_plan, pt.no, pt.iw, pt.id, pt.was), walks: savedWalk(l.plot_plan, pt.no, pt.iw, pt.id, pt.was)?.rects, sideFt: pt.iw, depthFt: pt.id, roadFt, orient, items: its, edge: Object.fromEntries(pt.roads.map(k => [k, true])) });
       addHidden(pt.n, pp.unplaced);
       const f = fracIn(pt.inner);
       scenePlan.roads.push(...pp.roads.map(r => ({ ...f(r), widthFt: roadFt })));
@@ -704,12 +704,15 @@ export default function PlotPlan({ values: entered, setValues, plotId, refreshKe
   const rowsText = orient === 'ew' ? 'East–West rows · plots face North / South' : 'North–South rows · plots face East / West';
   // compact (beside the form): the plan comes right after the figures, as tall as the screen allows
   const planH = compact ? fitH || Math.max(360, Math.min(760, window.innerHeight - 400)) : null;
+  // the facing of each new plot, on the left inside the preview
+  const side = facingOn && setValues && planned.some(r => r.fresh.length) ? { label: 'Facing of each plot', slim: true, node: <PlotFacings planned={planned} values={entered} setValues={setValues} named={nParts > 1} /> } : null;
   const drawing = <div ref={drawRef}>
       {site ? (
         <Land3D area={Number(pj.total_area)} unit={pj.area_unit || 'ACRE'} layouts={site.layouts.map((x, i) => (x.current && !shownNs.includes(i + 1) ? { ...x, current: undefined } : x))} height={420} storageKey={pj.id} title={`Final site plan of ${pj.name}`} planHeight={planH} compact={compact}
-          roadSides={pj.road_sides} entrance={pj.entrance_side} features={pj.site_features} landShape={landShapeOf(pj)} splitLocked hideList pickedN={multi ? shownNs : cur.n}
+          roadSides={pj.road_sides} entrance={pj.entrance_side} features={pj.site_features} landShape={landShapeOf(pj)} splitLocked hideList side={side} pickedN={multi ? shownNs : cur.n}
           planOverride={{ plan: scenePlan, hidden, inners, notes: new Map((multi ? planned : [{ cur, plan }]).map(r => [r.cur.n, !waiting && r.plan.placed.length ? `${number(r.plan.placed.length)} plot${r.plan.placed.length === 1 ? '' : 's'}` : null])) }} />
       ) : (
+      <BesidePlan side={side}>
       <div className="land3d-stage" role="img" aria-label={`Plot plan of ${l.name}: ${existing.length} existing plots${mine ? `, this plot facing ${label(suggest || '')}, and room for about ${onPlan} more of the same size` : ''}. ${rowsText}.`}>
         {view === 'plan' ? <SitePlan sideFt={sideFt} areas={partArea} plan={scenePlan} free={scenePlan.open ? null : free} freeLabel="Open space" height={planH || 580} resetKey={resetKey} />
           : noGl ? <TiltView height={planH || 380} resetKey={resetKey} compassRef={compass} onRetry={() => setNoGl(false)}>
@@ -725,6 +728,7 @@ export default function PlotPlan({ values: entered, setValues, plotId, refreshKe
         {view === '3d' && <div className="land3d-compass" aria-hidden="true"><div ref={compass}><span>N</span></div></div>}
         <div className="land3d-hint">{view === 'plan' ? 'Scroll or +/− to zoom · drag to move · double-click to reset · hover a plot for details' : noGl ? 'Drag to turn and tilt · scroll to zoom · double-click to reset' : 'Drag to rotate · scroll to zoom · right-drag to move'}</div>
       </div>
+      </BesidePlan>
       )}
   </div>;
   return (
@@ -817,8 +821,6 @@ export default function PlotPlan({ values: entered, setValues, plotId, refreshKe
       {compact && drawing}
 
       {adding && mine && !values.is_irregular && walkText && <div className="small" style={{ color: 'var(--red)' }}>{walkText}</div>}
-
-      {facingOn && setValues && <PlotFacings planned={planned} values={entered} setValues={setValues} named={nParts > 1} />}
 
       {mine && !focusSet && !multi && !(facingOn && thisPlaced) && (
         <div className="plan-facing">

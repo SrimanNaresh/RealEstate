@@ -11,7 +11,7 @@ import { paginate, sortClause, Where } from '../utils/query.js';
 import { maybeExport } from '../utils/export.js';
 import { setPlotStatus, getSetting, ensureOwned, saleStatusSql } from '../services/common.js';
 import { round4 } from '../utils/money.js';
-import { addPlannedPlots, removePartPlots } from '../services/plotPlan.js';
+import { accessOf, addPlannedPlots, removePartPlots, withAccess } from '../services/plotPlan.js';
 import { SQFT_PER_UNIT, assertPlotsFitLayout, layoutArea } from '../services/area.js';
 import { isSplit, nextPlotNumber, partOf, plotLabel } from '../services/plotNumbers.js';
 
@@ -392,8 +392,9 @@ r.post('/layouts/:id/plot-split', requirePerm('plots.create'), ah(async (req, re
     if (total && sum > total * 1.001 + 0.01) {
       throw unprocessable(`Plots, roads, park and common area (${Math.round(sum)} ${String(l.area_unit).toLowerCase()}) add up to more than the layout (${Math.round(total)}).`);
     }
+    const now = await tx.one('SELECT plot_plan FROM layouts WITH (UPDLOCK, ROWLOCK) WHERE id=@l', { l: l.id }); // its road sides stay
     await tx.exec(`UPDATE layouts SET plot_plan=@pp, saleable_area=@sa, road_area=@ra, park_area=@pa, common_area=@ca, updated_at=SYSUTCDATETIME(), updated_by=@u
-      WHERE id=@l AND tenant_id=@t`, { pp: b.plan ? JSON.stringify(b.plan) : null, ...parts, u: req.user.id, l: l.id, t: req.tenantId });
+      WHERE id=@l AND tenant_id=@t`, { pp: withAccess(b.plan || null, accessOf(now?.plot_plan)), ...parts, u: req.user.id, l: l.id, t: req.tenantId });
     if (b.space_plan !== undefined) {
       await tx.exec('UPDATE projects SET space_plan=@sp, updated_at=SYSUTCDATETIME() WHERE id=@p AND tenant_id=@t',
         { sp: b.space_plan ? JSON.stringify(b.space_plan) : null, p: l.project_id, t: req.tenantId });

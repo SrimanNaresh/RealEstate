@@ -10,7 +10,9 @@ export const FT_PER_M = 1 / 0.3048;
  * gives the other half. Never more than a third of the layout, so a narrow one keeps some land inside.
  */
 export const roadStrip = (halfRoadFt, W, D) => Math.min(halfRoadFt, W / 3, D / 3);
-/** What the roads take from a layout: rect = its place on the land (fractions), roads = sides with a road → { gross, road, net, half } (sq.ft, ft). */
+/** Strips (ft) a layout used to keep along the main road (main: those sides), to find plots saved inside them: savedPositions. */
+export const mainStrips = (main, m) => Object.fromEntries(['N', 'E', 'S', 'W'].map(k => [k, main.includes(k) ? m : 0]));
+/** What the roads take from a layout: rect = its place on the land (fractions), roads = sides with a road inside the layout → { gross, road, net, half } (sq.ft, ft). */
 export function roadTake(rect, roads, roadFt, sideFt) {
   const W = (rect.x1 - rect.x0) * sideFt, D = (rect.z1 - rect.z0) * sideFt, half = roadStrip(roadFt / 2, W, D);
   const cut = (a, b) => half * ((roads.includes(a) ? 1 : 0) + (roads.includes(b) ? 1 : 0));

@@ -29,8 +29,9 @@ function NumberBox({ value, onChange, min = 0, step = 'any', label, width = 90, 
 /**
  * feats: { roadWidthFt, arch, items }. onChange(next). selected / onSelect: the item picked on the plan.
  * onFill(type): drains or lights along every road of every layout. hasRoads: whether any layout has a road.
+ * inForm: under the layout form's fields, which already have the road width.
  */
-export default function SiteFeaturesPanel({ feats, onChange, selected, onSelect, onFill, hasRoads }) {
+export default function SiteFeaturesPanel({ feats, onChange, selected, onSelect, onFill, hasRoads, inForm = false }) {
   const set = patch => onChange({ ...feats, ...patch });
   const setItem = (id, patch) => set({ items: feats.items.map(it => (it.id === id ? { ...it, ...patch } : it)) });
   const remove = id => { set({ items: feats.items.filter(it => it.id !== id) }); if (selected === id) onSelect(null); };
@@ -43,13 +44,13 @@ export default function SiteFeaturesPanel({ feats, onChange, selected, onSelect,
   const parkTotal = parks.reduce((s, p) => s + parkSqft(p), 0);
   const rw = feats.roadWidthFt;
   return (
-    <div className="site-features">
-      <div className="site-feature">
+    <div className={`site-features${inForm ? ' in-form' : ''}`}>
+      {!inForm && <div className="site-feature">
         <strong>Road width</strong>
         <span className="small muted">All layouts</span>
         <NumberBox value={rw && Number(rw.toFixed(2))} min={5.9} label="Road width in feet, for the roads of all layouts" placeholder={String(DEFAULT_ROAD_FT)} onChange={v => set({ roadWidthFt: v })} /> <span className="small">ft</span>
         <span className="small muted">≈ {number(Math.round((rw || DEFAULT_ROAD_FT) * 0.3048 * 10) / 10)} m{rw ? '' : ' (default)'}</span>
-      </div>
+      </div>}
 
       <div className={`site-feature${selected === 'arch' ? ' selected' : ''}`}>
         <strong>⛩ Entrance arch</strong>

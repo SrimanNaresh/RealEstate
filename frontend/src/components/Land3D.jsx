@@ -6,6 +6,7 @@
 // e.g. 1 V, 2 V, 3 H, 4 V, 5 V, 6 H gives  | 1 | 2 / 3 | 4 | 5 / 6 |  — every layout keeps its exact share of the area.
 // When plots are given, each layout's plots are drawn inside it (sold / booked ones tinted, focused ones highlighted).
 import { Component, Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { api } from '../lib/api.js';
 import { PLOT_COLORS, TAKEN, buyerOf, label, number, saleStatus, toSqft } from '../lib/format.js';
 import { FACING_SHORT, facingPlan, freeNumbers, inNumberOrder, planPlots, plotDims, readFacingPref, readOrient, readView, saveFacingPref, saveView, siteOrder, takenNumbers } from '../lib/plotPlan.js';
@@ -13,11 +14,11 @@ import { layPlots, savedPositions, savedWalk } from '../lib/plotSplit.js';
 import { readShape, solveShape } from '../lib/landShape.js';
 import SitePlan from './SitePlan.jsx';
 import { LandShapeView } from './LandShape.jsx';
-import { SIDES, SIDE_NAME, autoFacing, autoRoads, roadLine, shareRoads, sidesOf } from '../lib/layoutAccess.js';
+import { SIDES, SIDE_NAME, autoFacing, autoRoads, mainSides, roadLine, roadsInside, shareRoads, sidesOf } from '../lib/layoutAccess.js';
 import { ErrorBox, useAsync } from './ui.jsx';
 import SiteFeaturesPanel, { FeaturePalette } from './SiteFeatures.jsx';
 import { Icon } from './Shell.jsx';
-import { DEFAULT_ARCH, DEFAULT_ROAD_FT, alongRoads, archSize, clampItem, followRoads, newItem, placeArch, readFeatures, WALK_COLOR, roadStrip, roadTake } from '../lib/siteFeatures.js';
+import { DEFAULT_ARCH, DEFAULT_ROAD_FT, alongRoads, archSize, clampItem, followRoads, mainStrips, newItem, placeArch, readFeatures, WALK_COLOR, roadStrip, roadTake } from '../lib/siteFeatures.js';
 
 const LandScene = lazy(() => import('./LandScene.jsx'));
 
@@ -55,13 +56,13 @@ function projectPlan(strips, rects, sideFt, plots, focusIds, prefOf, rwFt = 30, 
     // the strips whose plots were planned together keep them where they were planned; the rest are packed in number order
     const innerOf = i => {
       const st = strips[i], r = rects[i], W = (r.x1 - r.x0) * sideFt, D = (r.z1 - r.z0) * sideFt;
-      const m = roadStrip(rwFt / 2, W, D), has = k => (st.roads.includes(k) ? m / sideFt : 0);
-      return { x0: r.x0 + has('W'), x1: r.x1 - has('E'), z0: r.z0 + has('N'), z1: r.z1 - has('S') };
+      const m = roadStrip(rwFt / 2, W, D), has = k => (st.cuts.includes(k) ? m / sideFt : 0);
+      return { x0: r.x0 + has('W'), x1: r.x1 - has('E'), z0: r.z0 + has('N'), z1: r.z1 - has('S'), was: mainStrips(st.main, m) };
     };
     const partOf = p => Number(p.layout_part) || 1;
     const posOf = new Map();
     if (lid) idx.forEach(i => {
-      const n = innerOf(i), part = strips[i].part || 1, pos = savedPositions(strips[i].layout?.plotPlan, part, (n.x1 - n.x0) * sideFt, (n.z1 - n.z0) * sideFt);
+      const n = innerOf(i), part = strips[i].part || 1, pos = savedPositions(strips[i].layout?.plotPlan, part, (n.x1 - n.x0) * sideFt, (n.z1 - n.z0) * sideFt, n.was);
       if (pos && mine.some(p => partOf(p) === part && pos[p.site_number])) posOf.set(part, pos);
     });
     const itemOf = p => ({ ...(plotDims(p) || { w: 0, d: 0 }), plot: p, no: p.site_number });
@@ -85,11 +86,11 @@ function projectPlan(strips, rects, sideFt, plots, focusIds, prefOf, rwFt = 30, 
       const iw = (inner.x1 - inner.x0) * sideFt, idp = (inner.z1 - inner.z0) * sideFt;
       const part = st.part || 1, used = takenNumbers(mine, part, idx.length);
       taken.set(st.n, used);
-      const pos = posOf.get(part), edge = Object.fromEntries(st.roads.map(k => [k, true]));
+      const pos = posOf.get(part), edge = Object.fromEntries(st.access.map(k => [k, true]));
       // empty plots for missing numbers, so 1, 2, 3 … run in order
       const queue = pos ? [] : inNumberOrder([...carry, ...loose.filter(it => partOf(it.plot) === part)], typ, used);
       const nextNo = freeNumbers([...used, ...queue.map(it => it.number || it.no)]);
-      const plan = pos ? layPlots({ pos, walks: savedWalk(st.layout?.plotPlan, st.part || 1, iw, idp)?.rects, sideFt: iw, depthFt: idp, items: mine.filter(p => partOf(p) === (st.part || 1)).map(itemOf).filter(it => it.w > 0), fill, maxFill: 400, edge })
+      const plan = pos ? layPlots({ pos, walks: savedWalk(st.layout?.plotPlan, st.part || 1, iw, idp, inner.was)?.rects, sideFt: iw, depthFt: idp, items: mine.filter(p => partOf(p) === (st.part || 1)).map(itemOf).filter(it => it.w > 0), fill, maxFill: 400, edge })
         : planPlots({ sideFt: iw, depthFt: idp, roadFt: roadW, orient, single, items: queue, fill, maxFill: 400, edge });
       const out1 = (plan.unplaced || []).filter(it => it.plot), last = i === idx[idx.length - 1];
       const stay = pos ? out1 : out1.filter(it => last || !anyPart(it.plot)); // saved plots with no room here
@@ -185,9 +186,11 @@ function PlotCounts({ c, hot, savedOnly }) {
 /**
  * Where every layout sits on the land (fractions), with its facing and road sides — the same for every view of a project.
  * dirs: choices kept in this browser (useSplits / readSplits); dirOf(n): split direction of layout n.
- * ownDirs: use the layouts' own `dir` when they have one.
+ * ownDirs: use the layouts' own `dir` when they have one. roadFt: width of the roads between layouts.
+ * Each strip gets: roads, the sides chosen for it or a neighbour along the same road (none by default); main, its sides on a main road;
+ * access, both together; cuts, the roads inside the land, which take a strip of it.
  */
-export function landGeometry({ area, unit = 'ACRE', layouts = [], roadSides = null, entrance = null, dirs = {}, dirOf = null, ownDirs = false, defaultSplit = 'vertical' }) {
+export function landGeometry({ area, unit = 'ACRE', layouts = [], roadSides = null, entrance = null, dirs = {}, dirOf = null, ownDirs = false, defaultSplit = 'vertical', roadFt = DEFAULT_ROAD_FT }) {
   const ent = ['N', 'E', 'S', 'W'].includes(entrance) ? entrance : null;
   const sides = [...new Set([...String(roadSides || '').split(',').filter(Boolean), ...(ent ? [ent] : [])])]; // the main entrance always has a road
   const totalSqft = toSqft(area, unit) || 0;
@@ -200,36 +203,41 @@ export function landGeometry({ area, unit = 'ACRE', layouts = [], roadSides = nu
     if (!(l.sqft > 0) || !totalSqft) return; // not drawn, but keeps its number
     const n = i + 1;
     const tag = `Layout ${n}`;
-    strips.push({ n, id: l.id, layoutId: l.layoutId || l.id, key: String(l.layoutId || l.id || l.groupKey || `n${n}`).toLowerCase(), part: l.part, name: l.name, f: (l.sqft * scaleBy) / totalSqft, dir: (ownDirs && l.dir) || dOf(n), sub: l.sub, layout: l,
+    strips.push({ n, id: l.id, layoutId: l.layoutId || l.id, key: String(l.layoutId || l.id || l.groupKey || `n${n}`).toLowerCase(), part: l.part, name: l.name, f: (l.sqft * scaleBy) / totalSqft, dir: l.stored ? l.dir || defaultSplit : (ownDirs && l.dir) || dOf(n), sub: l.sub, layout: l,
       label: l.current ? `${tag} (${l.current === true ? 'this one' : l.current})` : tag,
       color: l.current ? NEW_COLORS[(nNew++) % NEW_COLORS.length] : STRIP_COLORS[i % STRIP_COLORS.length] });
   });
-  const { rects, free } = cutLand(strips);
-  // facing and road sides: the layout's own, else changed here, else worked out from where it sits
+  const { rects, free } = cutLand(strips), sideFt = Math.sqrt(totalSqft);
+  // plots planned when a layout had a road on every side it could: their part keeps those roads, so the plots stay where they are
+  const plannedRoads = (st, r) => {
+    const all = autoRoads(r, sides), cuts = roadsInside(r, all, sides), W = (r.x1 - r.x0) * sideFt, D = (r.z1 - r.z0) * sideFt, m = roadStrip(roadFt / 2, W, D);
+    const n = (a, b) => cuts.filter(k => k === a || k === b).length * m;
+    return cuts.length && savedPositions(st.layout.plotPlan, st.part || 1, W - n('W', 'E'), D - n('N', 'S'), mainStrips(st.main, m)) ? all : [];
+  };
+  // road sides: the layout's own, else chosen here, else none; facing: likewise, else worked out from where it sits
   strips.forEach((st, i) => {
-    const r = rects[i], l = st.layout;
+    const r = rects[i], l = st.layout, kept = l.stored ? {} : dirs; // stored: saved with the layout, whatever was chosen in this browser before
     const own = v => v !== undefined && v !== null;
-    const autoR = r ? autoRoads(r, sides) : [];
-    const rv = own(l.roads) ? l.roads : l.fixedAccess ? null : dirs[`r${st.n}`];
-    st.roadsAuto = !own(rv);
-    st.ownRoads = own(rv) ? sidesOf(rv) : autoR; // as set on this layout; st.roads below adds its neighbours'
-    const fv = l.facing || (l.fixedAccess ? null : dirs[`f${st.n}`]);
+    st.main = r ? mainSides(r, sides) : [];
+    const rv = own(l.roads) ? l.roads : l.fixedAccess ? null : kept[`r${st.n}`];
+    st.ownRoads = own(rv) ? sidesOf(rv) : r ? plannedRoads(st, r) : []; // as set on this layout; st.roads below adds its neighbours'
+    const fv = l.facing || (l.fixedAccess ? null : kept[`f${st.n}`]);
     st.facingAuto = !fv;
-    st.autoFacing = r ? autoFacing(r, st.ownRoads, sides, ent) : 'E';
+    st.autoFacing = r ? autoFacing(r, SIDES.filter(k => st.ownRoads.includes(k) || st.main.includes(k)), sides, ent) : 'E';
     st.facing = fv || st.autoFacing;
     st.fixed = !!l.fixedAccess;
     st.rect = r;
   });
-  shareRoads(strips.map(st => st.ownRoads), rects).forEach((roads, i) => { strips[i].roads = roads; });
-  return { ent, sides, totalSqft, sideFt: Math.sqrt(totalSqft), strips, rects, free, scaleBy };
+  shareRoads(strips.map(st => st.ownRoads), rects).forEach((roads, i) => { const st = strips[i]; st.roads = roads; st.access = SIDES.filter(k => roads.includes(k) || st.main.includes(k)); st.cuts = rects[i] ? roadsInside(rects[i], roads, sides) : roads; });
+  return { ent, sides, totalSqft, sideFt, strips, rects, free, scaleBy };
 }
 
 /** The land of each layout inside its roads, for drains and lights along all roads. */
 function roadPartsOf({ strips, rects, sideFt }, rwFt) {
   return strips.map((st, i) => {
     const r = rects[i]; if (!r) return null;
-    const W = (r.x1 - r.x0) * sideFt, D = (r.z1 - r.z0) * sideFt, m = roadStrip(rwFt / 2, W, D) / sideFt, has = k => (st.roads.includes(k) ? m : 0);
-    return { rect: r, inner: { x0: r.x0 + has('W'), x1: r.x1 - has('E'), z0: r.z0 + has('N'), z1: r.z1 - has('S') }, roads: st.roads };
+    const W = (r.x1 - r.x0) * sideFt, D = (r.z1 - r.z0) * sideFt, m = roadStrip(rwFt / 2, W, D) / sideFt, has = k => (st.cuts.includes(k) ? m : 0);
+    return { rect: r, inner: { x0: r.x0 + has('W'), x1: r.x1 - has('E'), z0: r.z0 + has('N'), z1: r.z1 - has('S') }, roads: st.access };
   }).filter(Boolean);
 }
 
@@ -274,9 +282,19 @@ function plotsToPlace({ plan, hidden, strips, rects, inners, sideFt, gapFt, more
       for (let k = n; k < 400; k++) items.push({ w: like.w, d: like.d, size: like.size, ghost: true, title: `Plot (not created yet) · ${like.size}` });
     }
     const ways = [...(plan.roads || []), ...(plan.walks || [])].filter(within).map(q => q.widthFt).filter(x => x > 0);
-    out.set(st.n, { items, group: more ? `${st.key}|${st.part || 1}` : null, taken: taken?.get(st.n) || [], gapFt: ways.length ? Math.min(...ways) : gapFt, insets: { N: (n.z0 - r.z0) * sideFt, S: (r.z1 - n.z1) * sideFt, W: (n.x0 - r.x0) * sideFt, E: (r.x1 - n.x1) * sideFt } });
+    out.set(st.n, { items, group: more ? `${st.key}|${st.part || 1}` : null, taken: taken?.get(st.n) || [], gapFt: ways.length ? Math.min(...ways) : gapFt, fronts: st.main, insets: { N: (n.z0 - r.z0) * sideFt, S: (r.z1 - n.z1) * sideFt, W: (n.x0 - r.x0) * sideFt, E: (r.x1 - n.x1) * sideFt } });
   });
   return out;
+}
+
+/** A drawing with a column of settings on its left (under it where there is no room). side: { label, node, slim } or null. */
+export function BesidePlan({ side, children }) { // the same elements with and without a side, so the drawing is not started again when it comes or goes
+  return (
+    <div className={side ? 'land3d-withside' : undefined}><div className={side ? `land3d-split${side.slim ? ' slim' : ''}` : undefined}>
+      {side && <div className="land3d-side"><div className="land3d-side-scroll" role="group" aria-label={side.label}>{side.node}</div></div>}
+      {children}
+    </div></div>
+  );
 }
 
 export class SceneBoundary extends Component {
@@ -291,7 +309,7 @@ export class SceneBoundary extends Component {
  *   `current` marks the layout(s) being entered on the layout form; its text is shown after the number, e.g. 'new'.
  * Each layout can be split 'horizontal' or 'vertical' (default `defaultSplit`); the user picks it per layout under the view.
  * storageKey: remembers those choices in this browser (pass the project id).
- * Each layout also has a facing (N/E/S/W) and the sides a road connects to it ('N,E'); both are worked out from where it
+ * Each layout also has a facing (N/E/S/W) and the sides a road connects to it ('N,E'); facing is worked out from where it
  *   sits (lib/layoutAccess.js) unless the layout's own `facing` / `roads` say otherwise, and the user can change them under the view.
  *   `fixedAccess` shows them without letting them be changed there (saved layouts: change them on the layout).
  * onLayoutChange(n, patch): when given, the layouts' own `dir`, `facing` and `roads` are used and changes made under the view
@@ -300,15 +318,17 @@ export class SceneBoundary extends Component {
  * plots: optional plot records (with layout_id) to draw inside their layouts — layouts then need `id`.
  * focusIds: plots to highlight (e.g. the plot or booking being viewed).
  * features: decorations on the site plan (projects.site_features: parks, drains, street lights, entrance arch, road width).
+ * side: settings to show beside the drawing, as BesidePlan's.
+ * settingsSlot: element to show the decorations' settings in (the layout form's fields), instead of under the view.
  * summary(geo): drawn above the view from where the layouts sit now (landGeometry).
  * landShape: the land's four sides when known (landShapeOf). It then opens on the land's real shape with the layouts and plots in it at their
  *   true size (LandShapeView), with a switch to this square planner, where splits, facings, roads and decorations are changed.
  * onFeaturesChange(next): when given, they can be dragged onto the plan from a palette, moved and changed under the view.
  */
-export default function Land3D({ area, unit = 'ACRE', layouts = [], height = 360, title = '3D view of the land', defaultSplit = 'vertical', storageKey, plots = null, focusIds = null, roadSides = null, onLayoutChange = null, splitLocked = false, showPlots = true, entrance = null, features = null, onFeaturesChange = null, planOverride = null, pickedN = null, hideList = false, summary = null, planHeight = null, compact = false, landShape = null, savedOnly = false }) {
+export default function Land3D({ area, unit = 'ACRE', layouts = [], height = 360, title = '3D view of the land', defaultSplit = 'vertical', storageKey, plots = null, focusIds = null, roadSides = null, onLayoutChange = null, splitLocked = false, showPlots = true, entrance = null, features = null, onFeaturesChange = null, planOverride = null, pickedN = null, hideList = false, summary = null, planHeight = null, compact = false, landShape = null, savedOnly = false, settingsSlot, side = null }) {
   const [planner, setPlanner] = useState(false);
   const [dirOf, saveDirs, dirs] = useSplits(storageKey, defaultSplit);
-  const geo = landGeometry({ area, unit, layouts, roadSides, entrance, dirs, dirOf, ownDirs: !!(onLayoutChange || splitLocked) });
+  const geo = landGeometry({ area, unit, layouts, roadSides, entrance, dirs, dirOf, ownDirs: !!(onLayoutChange || splitLocked), roadFt: readFeatures(features).roadWidthFt || undefined });
   const { ent, sides, totalSqft, strips, rects, free } = geo;
   const [resetKey, setResetKey] = useState(0);
   const [view, setViewState] = useState(readView);
@@ -329,7 +349,7 @@ export default function Land3D({ area, unit = 'ACRE', layouts = [], height = 360
   const setPref = (key, v) => { saveFacingPref(prefKey(key), v); setPrefTick(t => t + 1); };
   const { plan, counts, inners, hot, hidden = [], taken } = planOverride ? { plan: planOverride.plan, hidden: planOverride.hidden, counts: new Map(), inners: planOverride.inners || new Map(), hot: new Set([pickedN ?? []].flat()) }
     : showPlots ? projectPlan(strips, rects, sideFt, plots || [], focusIds, prefOf, rwFt, savedOnly) : { plan: null, counts: new Map(), inners: new Map(), hot: new Set([pickedN ?? []].flat()) };
-  const areas = strips.map((s, i) => rects[i] && { label: planOverride?.notes?.get(s.n) ? `${s.label} · ${planOverride.notes.get(s.n)}` : s.label, sub: s.sub, color: s.color, facing: s.facing, roads: s.roads, plotted: (!savedOnly && counts.has(s.n)) || inners.has(s.n),
+  const areas = strips.map((s, i) => rects[i] && { label: planOverride?.notes?.get(s.n) ? `${s.label} · ${planOverride.notes.get(s.n)}` : s.label, sub: s.sub, color: s.color, facing: s.facing, roads: s.roads, cuts: s.cuts, plotted: (!savedOnly && counts.has(s.n)) || inners.has(s.n),
     inner: inners.get(s.n), hot: hot.has(s.n), ...rects[i] }).filter(Boolean);
   const actual = landShape && !planner;
   const landSwitch = landShape && (
@@ -343,7 +363,7 @@ export default function Land3D({ area, unit = 'ACRE', layouts = [], height = 360
     <div className="land3d">
       {landSwitch}
       <LandShapeView shape={landShape} area={area} unit={unit} roadSides={sides.join(',')} entrance={ent} layouts={strips} plots={plan || hidden.length > 0 ? plotsToPlace({ plan: plan || {}, hidden, strips, rects, inners, sideFt, gapFt: planOverride ? planOverride.gapFt || 0 : rwFt, more: !planOverride && !savedOnly, taken }) : null}
-        title={title} summary={summary?.(geo)} height={height} planHeight={planHeight} compact={compact} />
+        title={title} summary={summary?.(geo)} height={height} planHeight={planHeight} compact={compact} side={side} />
     </div>
   );
   const freeLeft = (free.x1 - free.x0) * (free.z1 - free.z0) > 0.001;
@@ -360,7 +380,8 @@ export default function Land3D({ area, unit = 'ACRE', layouts = [], height = 360
     if (keep) saveDirs(kept);
   };
   const setDir = (n, d) => change([[n, { dir: d }]]);
-  const setAll = d => change(strips.map(s => [s.n, { dir: d }]));
+  const dirLock = s => !!s.layout.stored && !s.layout.current; // split as saved with its layout: changed on its own page
+  const setAll = d => change(strips.filter(s => !dirLock(s)).map(s => [s.n, { dir: d }]));
   // the layouts whose own roads make side k of st a road: one road runs along them all, so it goes on and off for all of them
   const roadOwners = (st, k) => roadLine(strips.indexOf(st), k, rects).map(([j, s]) => ({ st: strips[j], k: s })).filter(x => x.st.ownRoads.includes(x.k));
   const toggleRoad = (st, k) => change(st.roads.includes(k) ? roadOwners(st, k).map(x => [x.st.n, { roads: x.st.ownRoads.filter(y => y !== x.k).join(',') }])
@@ -382,13 +403,13 @@ export default function Land3D({ area, unit = 'ACRE', layouts = [], height = 360
   const fillRoads = type => setFeats({ ...feats, items: [...feats.items.filter(it => it.type !== type), ...alongRoads(type, roadParts, sideFt)] });
 
   const placeholder = msg => <div className="land3d-canvas land3d-placeholder" style={{ height }}>{msg}</div>;
-  // under the view: the layouts (facing, roads, split) and what the colours of the decorations mean
+  // beside the plan on the layout form, else under the view: the layouts (facing, roads, split); and what the colours of the decorations mean
   const layoutList = strips.length > 0 && !hideList && (
       <div className="land3d-layouts">
         {strips.map(s => (
           <div key={s.n} className="land3d-layout">
             <i style={{ background: s.color }} />
-            <span className="land3d-layout-name"><strong>{s.label}</strong>{s.name ? ` · ${s.name}` : ''}{s.sub && <span className="small muted"> · {s.sub}</span>}
+            <span className="land3d-layout-name" title={s.name || undefined}><strong>{s.label}</strong>{s.name ? ` · ${s.name}` : ''}{s.sub && <span className="small muted"> · {s.sub}</span>}
               {counts.has(s.n) && <PlotCounts c={counts.get(s.n)} hot={hot.has(s.n)} savedOnly={savedOnly} />}</span>
             {counts.has(s.n) && !savedOnly && (
               <label className="land3d-access small">
@@ -404,7 +425,7 @@ export default function Land3D({ area, unit = 'ACRE', layouts = [], height = 360
             <div className="land3d-access">
               {s.fixed || splitLocked ? (
                 <span className="small"><span className="muted">Faces</span> <strong>{SIDE_NAME[s.facing]}</strong>
-                  <span className="muted"> · Road on</span> <strong>{s.roads.map(k => SIDE_NAME[k]).join(', ') || 'no side'}</strong></span>
+                  <span className="muted"> · Road on</span> <strong>{s.roads.map(k => SIDE_NAME[k]).join(', ') || '-'}</strong></span>
               ) : (
                 <>
                   <label className="small muted" htmlFor={`face-${s.n}`}>Faces</label>
@@ -418,14 +439,14 @@ export default function Land3D({ area, unit = 'ACRE', layouts = [], height = 360
                       <button key={k} type="button" className={`btn sm ${s.roads.includes(k) ? 'primary' : ''}`} aria-pressed={s.roads.includes(k)} disabled={!!roadLock(s, k)}
                         title={roadLock(s, k) || `${SIDE_NAME[k]}${rects[strips.indexOf(s)] && roadLine(strips.indexOf(s), k, rects).length > 1 ? ' (shared with the layout next to it)' : ''}`} onClick={() => toggleRoad(s, k)}>{k}</button>
                     ))}
-                    {!s.roadsAuto && <button type="button" className="btn sm" title="Work the road sides out from where the layout sits" onClick={() => change([[s.n, { roads: null }]])}>Auto</button>}
+                    {s.ownRoads.length > 0 && <button type="button" className="btn sm" title="Clear: take the roads chosen for this layout off" aria-label={`Clear the roads of ${s.label}`} onClick={() => change([[s.n, { roads: '' }]])}>✕</button>}
                   </div>
                 </>
               )}
             </div>
             {splitLocked ? <span className="small muted">{s.dir === 'horizontal' ? '☰ Horizontal' : '⫼ Vertical'}</span> : <div className="land3d-seg" role="group" aria-label={`Split ${s.label}`}>
               {[['horizontal', '☰', 'Horizontal', 'Stack below the previous layout, in its column'], ['vertical', '⫼', 'Vertical', 'Start a new column']].map(([d, icon, text, tip]) => (
-                <button key={d} type="button" className={`btn sm ${s.dir === d ? 'primary' : ''}`} aria-pressed={s.dir === d} onClick={() => setDir(s.n, d)} title={tip}>
+                <button key={d} type="button" className={`btn sm ${s.dir === d ? 'primary' : ''}`} aria-pressed={s.dir === d} disabled={dirLock(s)} onClick={() => setDir(s.n, d)} title={dirLock(s) ? 'Saved with this layout; change it on its own Edit page' : tip}>
                   <span aria-hidden="true">{icon}</span> {text}
                 </button>
               ))}
@@ -445,13 +466,14 @@ export default function Land3D({ area, unit = 'ACRE', layouts = [], height = 360
         {strips.length > 0 && <span className="muted">Roads between layouts {number(rwFt)} ft wide</span>}
       </div>
     );
+  const beside = editable && layoutList;
   return (
     <div className="land3d">
       {landSwitch}
       <div className="land3d-head">
         <h3>{title}</h3>
         <div className="land3d-tools">
-          {strips.length > 1 && !splitLocked && (
+          {strips.length > 1 && !splitLocked && !strips.every(dirLock) && (
             <div className="land3d-seg" role="group" aria-label="Split all layouts">
               <span className="small muted">All</span>
               <button type="button" className="btn sm" onClick={() => setAll('horizontal')} title="All layouts stacked north to south in one column">☰ Horizontal</button>
@@ -467,6 +489,7 @@ export default function Land3D({ area, unit = 'ACRE', layouts = [], height = 360
       </div>
       {summary?.(geo)}
       {editable && <FeaturePalette onAdd={type => addFeature(type)} view={view} />}
+      <BesidePlan side={beside ? { label: 'Layout settings', node: layoutList } : side}>
       <div className="land3d-stage" role="img"
         aria-label={`${number(area)} ${label(unit)} of land, shown as a square about ${number(Math.round(sideFt))} ft on each side. Drag to rotate, scroll to zoom.`}>
         {view === 'plan' ? <SitePlan sideFt={sideFt} areas={areas} plan={plan} free={freeLeft ? free : null} freeLabel={strips.length ? 'Not in a layout' : 'Land'} roadSides={sides} entrance={ent} height={planHeight || Math.max(height, 560)} resetKey={resetKey}
@@ -484,16 +507,18 @@ export default function Land3D({ area, unit = 'ACRE', layouts = [], height = 360
         {view === '3d' && <div className="land3d-compass" aria-hidden="true"><div ref={compass}><span>N</span></div></div>}
         <div className="land3d-hint">{view === 'plan' ? `Scroll or +/− to zoom · drag to move · double-click to reset · ${editable ? 'drag a park, drain or light to move it' : 'hover a plot for details'}` : noGl ? 'Drag to turn and tilt · scroll to zoom · double-click to reset' : 'Drag to rotate · scroll to zoom · right-drag to move'}</div>
       </div>
-      {editable ? (
+      </BesidePlan>
+      {editable && settingsSlot && createPortal(
+        <SiteFeaturesPanel inForm feats={feats} onChange={setFeats} selected={selected} onSelect={setSelected} onFill={fillRoads} hasRoads={roadParts.some(p => p.roads.length)} />, settingsSlot)}
+      {editable ? settingsSlot !== undefined ? featureLegend : (
         <details className="card card-pad summary-card land3d-settings">
           <summary>
             <span className="summary-card-text">
-              <h2>Roads, drainage and layout settings</h2>
-              <span className="small muted">{selected ? 'Click to change or remove the item picked on the plan.' : 'Click to change the road width, entrance arch, parks, drainage, street lights and how each layout sits.'}</span>
+              <h2>Roads, parks and drainage settings</h2>
+              <span className="small muted">{selected ? 'Click to change or remove the item picked on the plan.' : 'Click to change the road width, entrance arch, parks, drainage and street lights.'}</span>
             </span>
             <span className="summary-card-caret" aria-hidden="true"><Icon name="chevron" size={20} /></span>
           </summary>
-          {layoutList}
           <SiteFeaturesPanel feats={feats} onChange={setFeats} selected={selected} onSelect={setSelected} onFill={fillRoads} hasRoads={roadParts.some(p => p.roads.length)} />
           {featureLegend}
         </details>
@@ -511,7 +536,7 @@ export default function Land3D({ area, unit = 'ACRE', layouts = [], height = 360
       )}
       {!editable && featureLegend}
       {!compact && <div className="small muted">Shown as a square of the same area with a compound wall and access road for scale; the real boundary may differ.
-        {strips.length > 0 && ' Layouts are placed in order, west to east: Vertical starts a new column, Horizontal stacks below the previous layout in the same column. Facing and road sides are worked out from where each layout sits until you change them; the arrow on the plan shows the facing.'}
+        {strips.length > 0 && ' Layouts are placed in order, west to east: Vertical starts a new column, Horizontal stacks below the previous layout in the same column. No layout has an inside road until you choose its sides under Road on. Facing is worked out from where each layout sits until you change it; the arrow on the plan shows it.'}
         {plan && savedOnly && ' Only the plots already saved are drawn. Positions are indicative, not from the approved drawing.'}
         {plan && !planOverride && !savedOnly && ' Each layout is filled with plots: saved plots first in site-number order, then dashed plots of its usual size (30 × 40 ft when it has none) to show how many more fit. Positions are indicative, not from the approved drawing.'}</div>}
     </div>
@@ -584,15 +609,33 @@ const MAX_SPLIT = 50;
 const partsOf = v => Math.max(1, Math.min(MAX_SPLIT, Math.floor(Number(v) || 1)));
 /**
  * A saved layout as Land3D layouts: split into its "No. of layouts" equal parts (each its own layout on the view,
- * facing and road sides worked out per part and changeable under the view). Its plots are drawn in the first part.
+ * facing worked out per part, no road sides until they are chosen under the view). Its plots are drawn in the first part.
  */
 function splitParts(l, item) {
-  const n = partsOf(l.layouts_count);
-  if (n === 1) return [item];
+  const n = partsOf(l.layouts_count), access = readAccess(l.plot_plan);
+  if (n === 1) return [access ? { ...item, stored: true, dir: access[0]?.dir || null } : item];
   return Array.from({ length: n }, (_, i) => ({
     ...item, id: i === 0 ? item.id : undefined, layoutId: item.id, part: i + 1, name: `${item.name} – part ${i + 1}`, sqft: item.sqft / n,
     sub: l.total_area ? areaText(Number(l.total_area) / n, l.area_unit) : null, facing: null, roads: null, fixedAccess: false,
+    ...(access ? { stored: true, fixedAccess: true, ...accessAt(access, i) } : {}),
   }));
+}
+
+/** How a saved layout's parts are split, face and connect to roads (layouts.plot_plan.access): [{ dir, facing, roads }], or null when it was saved before these were kept. */
+function readAccess(plotPlan) {
+  let p = plotPlan;
+  if (typeof p === 'string') { try { p = JSON.parse(p); } catch { p = null; } }
+  return Array.isArray(p?.access) ? p.access : null;
+}
+const accessAt = (access, i) => ({ dir: access[i]?.dir || null, facing: access[i]?.facing || null, roads: access[i]?.roads ?? null });
+/** The choices for the layout on the form: made on it, else saved with it, else (saved before they were kept) null. A new layout starts with none. */
+const formAccess = (values, p, layoutId) => values.layout_access
+  ?? (layoutId ? readAccess((p.layouts || []).find(l => l.id.toLowerCase() === layoutId.toLowerCase())?.plot_plan) : []);
+
+/** The same for saving, one per part; for a layout saved before they were kept, the choices made in this browser. */
+export function layoutAccess(values, p, layoutId) {
+  const { mine, count } = formLayouts(values, p, layoutId), access = formAccess(values, p, layoutId), dirs = access ? null : readSplits(p.id);
+  return Array.from({ length: count }, (_, i) => (access ? accessAt(access, i) : { dir: dirs[mine + i] || null, facing: dirs[`f${mine + i}`] || null, roads: dirs[`r${mine + i}`] ?? null }));
 }
 
 /** The project's layouts with the one on the layout form among them (its parts are `current`): { layouts, mine: its number, count: its parts }. */
@@ -601,12 +644,13 @@ function formLayouts(values, p, layoutId) {
   const sqft = toSqft(values.total_area, values.area_unit || 'SQFT') || 0;
   const count = partsOf(values.layouts_count);
   const base = values.name || 'New layout';
-  // a single layout being entered takes its facing and road sides from the form (blank = worked out from where it sits)
-  const one = count === 1 ? { facing: values.facing || null, roads: values.road_sides || null } : {};
-  const parts = Array.from({ length: count }, (_, i) => ({ name: count > 1 ? `${base} – part ${i + 1}` : base, sqft: sqft / count, current: layoutId || count === 1 ? true : 'new', ...one,
+  // a single layout being entered takes its facing and road sides from the form (blank = facing worked out from where it sits, no roads)
+  const one = { plotPlan: layoutId ? (p.layouts || []).find(isMe)?.plot_plan : null, ...(count === 1 ? { facing: values.facing || null, roads: values.road_sides ?? null } : {}) };
+  const access = formAccess(values, p, layoutId);
+  const parts = Array.from({ length: count }, (_, i) => ({ ...(access ? { stored: true, ...accessAt(access, i) } : {}), name: count > 1 ? `${base} – part ${i + 1}` : base, sqft: sqft / count, current: layoutId || count === 1 ? true : 'new', ...one,
     layoutId: layoutId || undefined, groupKey: layoutId ? undefined : 'new', part: i + 1 }));
   const others = l => splitParts(l, { id: l.id, name: `${l.name || ''}${l.layout_code ? ` (${l.layout_code})` : ''}`.trim(), sqft: toSqft(l.total_area, l.area_unit) || 0,
-    sub: l.total_area ? areaText(l.total_area, l.area_unit) : null, facing: l.facing || null, roads: l.road_sides ?? null, fixedAccess: true });
+    sub: l.total_area ? areaText(l.total_area, l.area_unit) : null, facing: l.facing || null, roads: l.road_sides ?? null, fixedAccess: true, plotPlan: l.plot_plan });
   const layouts = (p.layouts || []).filter(l => l.status !== 'ARCHIVED' || isMe(l)).flatMap(l => (isMe(l) ? parts : others(l)));
   if (!layoutId) layouts.push(...parts); // new layouts come after the existing ones
   return { layouts, mine: layouts.indexOf(parts[0]) + 1, count };
@@ -614,7 +658,7 @@ function formLayouts(values, p, layoutId) {
 
 /** What the roads take from the layout on the form, all its parts together (sq.ft). geo: landGeometry of formLayouts. capped: the widest road (ft) that fits, when narrower. */
 function formRoads(geo, roadFt) {
-  const takes = geo.strips.filter(st => st.layout.current && st.rect).map(st => ({ ...roadTake(st.rect, st.roads, roadFt, geo.sideFt), roads: st.roads }));
+  const takes = geo.strips.filter(st => st.layout.current && st.rect).map(st => ({ ...roadTake(st.rect, st.cuts, roadFt, geo.sideFt), roads: st.cuts }));
   if (!takes.length) return null;
   const sum = k => takes.reduce((s, x) => s + x[k], 0);
   const narrow = takes.filter(x => x.roads.length && x.half < roadFt / 2 - 0.01).map(x => x.half * 2);
@@ -626,15 +670,18 @@ export function layoutRoads(values, p, layoutId) {
   if (!p || !(Number(p.total_area) > 0) || !(Number(values.total_area) > 0)) return null;
   const { layouts } = formLayouts(values, p, layoutId);
   const feats = readFeatures(values.site_features !== undefined ? values.site_features : p.site_features);
-  return formRoads(landGeometry({ area: Number(p.total_area), unit: p.area_unit || 'ACRE', layouts, roadSides: p.road_sides, entrance: p.entrance_side, dirs: readSplits(p.id) }), feats.roadWidthFt || DEFAULT_ROAD_FT);
+  return formRoads(landGeometry({ area: Number(p.total_area), unit: p.area_unit || 'ACRE', layouts, roadSides: p.road_sides, entrance: p.entrance_side, dirs: readSplits(p.id), roadFt: feats.roadWidthFt || undefined }), feats.roadWidthFt || DEFAULT_ROAD_FT);
 }
 
 /**
  * 3D view for browsers without WebGL: the site plan drawn on a board tilted in perspective (CSS 3D, no graphics card needed).
  * Drag to turn and tilt, scroll to zoom. children(size) draws the plan as a square of that many px.
  */
+const RESTART = typeof navigator === 'undefined' ? '' : /Edg\//.test(navigator.userAgent) ? 'edge://restart' : /Chrome\//.test(navigator.userAgent) ? 'chrome://restart' : '';
+const NO_GL = `Simple 3D: this browser has turned its 3D graphics (WebGL) off. ${RESTART ? `To get full 3D back, save your work, then type ${RESTART} in the address bar.` : 'To get full 3D back, close the browser completely and open it again.'}`;
+const TILT_DEPTH = 1400; // perspective of .tilt3d in styles.css
 const TILT0 = { tilt: 55, spin: -20, zoom: 1 };
-export function TiltView({ height, resetKey = 0, compassRef, onRetry, note = 'Simple 3D: this browser has WebGL turned off.', children }) {
+export function TiltView({ height, resetKey = 0, compassRef, onRetry, note = NO_GL, children }) {
   const [v, setV] = useState(TILT0);
   const box = useRef(null), drag = useRef(null);
   useEffect(() => { setV(TILT0); }, [resetKey]);
@@ -645,16 +692,24 @@ export function TiltView({ height, resetKey = 0, compassRef, onRetry, note = 'Si
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
-  const size = Math.round(height * 1.4);
+  const [width, setWidth] = useState(0);
+  useEffect(() => {
+    const ro = new ResizeObserver(([e]) => setWidth(Math.round(e.contentRect.width))); ro.observe(box.current);
+    return () => ro.disconnect();
+  }, []);
+  // the whole board shows at the starting tilt, whichever way it is turned; `up` makes up for its near side looking bigger
+  const rad = a => a * Math.PI / 180, HALF = Math.SQRT1_2;
+  const size = Math.round(Math.min((height - 24) / (2 * HALF * Math.cos(rad(TILT0.tilt))), width ? (width * 0.95) / (2 * HALF) : Infinity));
+  const reach = size * HALF * v.zoom, up = (reach * Math.cos(rad(v.tilt)) * reach * Math.sin(rad(v.tilt))) / TILT_DEPTH;
   const down = e => { if (e.target.closest('button')) return; drag.current = { x: e.clientX, y: e.clientY, ...v }; e.currentTarget.setPointerCapture?.(e.pointerId); };
   const move = e => {
     const d = drag.current; if (!d) return;
     setV(s => ({ ...s, spin: d.spin + (e.clientX - d.x) * 0.4, tilt: Math.max(0, Math.min(75, d.tilt - (e.clientY - d.y) * 0.3)) }));
   };
-  const up = () => { drag.current = null; };
+  const drop = () => { drag.current = null; };
   return (
-    <div ref={box} className="land3d-canvas tilt3d" style={{ height }} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onDoubleClick={() => setV(TILT0)}>
-      <div className="tilt3d-board" style={{ width: size, height: size, marginLeft: -size / 2, marginTop: -size / 2, transform: `rotateX(${v.tilt}deg) rotateZ(${v.spin}deg) scale(${v.zoom})` }}>
+    <div ref={box} className="land3d-canvas tilt3d" style={{ height }} onPointerDown={down} onPointerMove={move} onPointerUp={drop} onPointerCancel={drop} onDoubleClick={() => setV(TILT0)}>
+      <div className="tilt3d-board" style={{ width: size, height: size, marginLeft: -size / 2, marginTop: -size / 2, transform: `translateY(${-up}px) rotateX(${v.tilt}deg) rotateZ(${v.spin}deg) scale(${v.zoom})` }}>
         {children(size)}
       </div>
       {note && <div className="tilt3d-note small">{note}
@@ -679,7 +734,7 @@ export function useFitHeight(compact) {
   return [ref, compact ? fitH || Math.max(360, Math.min(760, window.innerHeight - 400)) : null];
 }
 
-export function LayoutFormLand3D({ values, layoutId, setValues, compact = false }) {
+export function LayoutFormLand3D({ values, layoutId, setValues, compact = false, settingsSlot }) {
   const projectId = values.project_id;
   const { data: p } = useAsync(() => (projectId ? api.get(`/projects/${projectId}`) : Promise.resolve(null)), [projectId]);
   const [fitRef, planH] = useFitHeight(compact);
@@ -688,11 +743,15 @@ export function LayoutFormLand3D({ values, layoutId, setValues, compact = false 
     return <div className="alert info">{projectId ? <>This project has no <strong>Total area</strong> yet; add it on the project to see its layouts here.</> : <>Choose the <strong>Project</strong> to see its land and layouts here.</>}</div>;
   }
   const { layouts, mine, count } = formLayouts(values, p, layoutId);
-  // changes under the view to the single layout being entered go into the form; anything else is kept in this browser
+  // changes under the view to the layout being entered, or its parts, go into the form and are saved with it; anything else is kept in this browser
   const onLayoutChange = (n, patch) => {
-    if (count !== 1 || n !== mine || !setValues) return false;
-    if ('dir' in patch) return false;
-    setValues(s => ({ ...s, ...('facing' in patch ? { facing: patch.facing } : {}), ...('roads' in patch ? { road_sides: patch.roads || null } : {}) }));
+    if (n < mine || n >= mine + count || !setValues) return false;
+    if (count > 1 || 'dir' in patch) {
+      const before = layoutAccess(values, p, layoutId);
+      setValues(s => { const next = [...(s.layout_access ?? before)]; next[n - mine] = { ...accessAt(next, n - mine), ...patch }; return { ...s, layout_access: Array.from(next, x => x || {}) }; });
+      return true;
+    }
+    setValues(s => ({ ...s, ...('facing' in patch ? { facing: patch.facing } : {}), ...('roads' in patch ? { road_sides: patch.roads } : {}) }));
     return true;
   };
   // park, drainage, street lights, entrance arch and road width: the project's, saved with this layout once changed here
@@ -704,7 +763,7 @@ export function LayoutFormLand3D({ values, layoutId, setValues, compact = false 
     return t && (
       <div className="plan-figures slim" role="group" aria-label="Area left for plots after the roads">
         <div><span className="muted">Total area</span><strong>{number(Math.round(t.gross))} sq.ft</strong></div>
-        <div><span className="muted">− Roads, {m(roadFt)} m wide</span><strong>{number(Math.round(t.road))} sq.ft</strong>
+        <div><span className="muted">− Inside roads, {m(roadFt)} m wide</span><strong>{number(Math.round(t.road))} sq.ft</strong>
           {t.capped && <span className="small" style={{ color: 'var(--red)' }}>The layouts are too narrow for this road; it is counted as {m(t.capped)} m</span>}</div>
         <div className="this"><span className="muted">= Left for plots</span><strong>{number(Math.round(t.net))} sq.ft</strong>
           {count > 1 && <span className="small muted">in {count} layouts</span>}</div>
@@ -715,7 +774,7 @@ export function LayoutFormLand3D({ values, layoutId, setValues, compact = false 
   return (
     <div className={compact ? '' : 'mt'} ref={fitRef}>
       <Land3D area={Number(p.total_area)} unit={p.area_unit || 'ACRE'} layouts={layouts} height={planH || 340} storageKey={p.id} title={`${p.name} with its layouts`} roadSides={p.road_sides} entrance={p.entrance_side}
-        onLayoutChange={onLayoutChange} showPlots={false} features={features} onFeaturesChange={onFeaturesChange} summary={summary} planHeight={planH} compact={compact} landShape={landShapeOf(p)} />
+        onLayoutChange={onLayoutChange} showPlots={false} features={features} onFeaturesChange={onFeaturesChange} summary={summary} planHeight={planH} compact={compact} landShape={landShapeOf(p)} settingsSlot={settingsSlot} />
     </div>
   );
 }

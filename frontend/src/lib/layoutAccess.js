@@ -1,7 +1,7 @@
 // Which way each layout on a project's land faces, and which of its sides a road connects to.
-// Worked out from where the layout sits on the land (fractions x: west → east, z: north → south) unless the user set them:
-//   roads:  every side shared with the rest of the land (an internal road runs between layouts), plus every side on the
-//           land's boundary where a public road runs (the project's "Roads on sides"; south when not entered)
+// (fractions of the land, x: west → east, z: north → south)
+//   roads:  only the sides the user chose; none to begin with. A main road along the land's boundary (the project's
+//           "Roads on sides"; south when not entered) still gives access to the layouts that touch it.
 //   facing: the main road it touches (the entrance side first, then east, north, west, south); a layout inside the land
 //           faces the road that leads towards the entrance.
 
@@ -27,11 +27,23 @@ const boundarySides = r => {
   return SIDES.filter(k => ({ N: r.z0 <= e, S: r.z1 >= 1 - e, W: r.x0 <= e, E: r.x1 >= 1 - e })[k]);
 };
 
-/** Road sides worked out for a layout at rect r. landRoads: the project's road sides (array). */
+/** The sides of a layout at rect r that front onto a main road, outside the land. */
+export const mainSides = (r, landRoads) => boundarySides(r).filter(k => (landRoads.length ? landRoads : ['S']).includes(k));
+
+/** Every road side a layout at rect r could have. Only for plots planned when these were the default: nothing is a road now until it is chosen. */
 export function autoRoads(r, landRoads) {
   const roads = landRoads.length ? landRoads : ['S'];
   const edge = boundarySides(r);
   return SIDES.filter(k => !edge.includes(k) || roads.includes(k));
+}
+
+/**
+ * The road sides a layout gives up land for. A side on the land's boundary where a public road runs needs none: that main
+ * road lies outside the land and the layout fronts straight onto it. Roads between layouts do take land.
+ */
+export function roadsInside(r, roads, landRoads) {
+  const main = landRoads.length ? landRoads : ['S'], edge = boundarySides(r);
+  return roads.filter(k => !(edge.includes(k) && main.includes(k)));
 }
 
 const OPPOSITE = { N: 'S', S: 'N', E: 'W', W: 'E' };

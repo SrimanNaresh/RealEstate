@@ -63,28 +63,29 @@ const band = (poly, y0, y1) => [[y0, -1], [y1, 1]].reduce((p, [at, s]) => p.flat
 /**
  * outline: the layout's corners in ft, clockwise (x east, y south). sideOf(edge index): 'N' | 'E' | 'S' | 'W', the side that edge is on.
  * insets: { N, E, S, W } ft of road along those sides (0 / missing: none). gapFt: road or walkway between pairs of rows (0: none).
+ * fronts: sides with the main road outside the layout: no land is taken there, but plots can face it.
  * items: [{ w, d, ghost, must, … }] in order; ghost: room for one more, not a plot that has to fit, unless it is a new one asked for (must).
  * Rows are tried along every side of the layout and the direction that takes the most plots is used.
  * Returns { placed: [{ item, pts (4 corners from its north-west in the rows' own direction), angle }], roads: [corners], sideRoads: [corners], missing: items that have to fit with no room }.
  */
-export function packPlots({ outline, sideOf, insets = {}, gapFt = 0, items }) {
+export function packPlots({ outline, sideOf, insets = {}, fronts = [], gapFt = 0, items }) {
   const edges = outline.map((a, i) => {
-    const b = outline[(i + 1) % outline.length], len = Math.hypot(b.x - a.x, b.y - a.y) || 1e-9, m = insets[sideOf(i)] || 0;
-    return { a, b, len, m, angle: Math.atan2(b.y - a.y, b.x - a.x), nx: (b.y - a.y) / len, ny: -(b.x - a.x) / len };
+    const b = outline[(i + 1) % outline.length], len = Math.hypot(b.x - a.x, b.y - a.y) || 1e-9, side = sideOf(i), m = insets[side] || 0;
+    return { a, b, len, m, road: m > 0 || fronts.includes(side), angle: Math.atan2(b.y - a.y, b.x - a.x), nx: (b.y - a.y) / len, ny: -(b.x - a.x) / len };
   });
   const sideRoads = edges.filter(e => e.m > 0 && e.len > 0.5).map(e => [e.a, e.b, { x: e.b.x - e.nx * e.m, y: e.b.y - e.ny * e.m }, { x: e.a.x - e.nx * e.m, y: e.a.y - e.ny * e.m }]);
   const must = items.filter(hasToFit), order = [...must, ...items.filter(it => !hasToFit(it))];
   if (!order.length) return { placed: [], roads: [], sideRoads, missing: [] };
   // directions to try: along the sides with a road first, then the other sides, then straight north–south / east–west
   const angles = [];
-  [...edges.filter(e => e.m > 0), ...edges.filter(e => !(e.m > 0)), { angle: 0, len: 9 }].filter(e => e.len > 5).forEach(e => [0, 1, 2, 3].forEach(q => {
+  [...edges.filter(e => e.road), ...edges.filter(e => !e.road), { angle: 0, len: 9 }].filter(e => e.len > 5).forEach(e => [0, 1, 2, 3].forEach(q => {
     const a = Math.atan2(Math.sin(e.angle + (q * Math.PI) / 2), Math.cos(e.angle + (q * Math.PI) / 2));
     if (!angles.some(b => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b))) < 0.01)) angles.push(a);
   }));
   let best = null;
   angles.forEach(angle => {
     const o = outline.map(p => turn(p, -angle)), blocks = sideRoads.map(q => q.map(p => turn(p, -angle)));
-    const faces = s => edges.some(e => e.m > 0 && turn({ x: e.nx, y: e.ny }, -angle).y * s > 0.8);
+    const faces = s => edges.some(e => e.road && turn({ x: e.nx, y: e.ny }, -angle).y * s > 0.8);
     [0, 0.25, 0.5].forEach(k => {
       const r = fillRows(o, blocks, order, gapFt, faces(-1), faces(1), k * order[0].d);
       const need = r.placed.filter(q => hasToFit(q.item)).length, score = need * 1e5 + r.placed.length;

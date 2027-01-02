@@ -68,7 +68,7 @@ export function Planner({ layout: l, project: p, info, canSave, onSaved, onOpen 
 
   // the site plan exactly as it was left on the layout screen
   const layouts = projectLayouts(p, { [String(l.id).toLowerCase()]: true });
-  const geo = landGeometry({ area: Number(p.total_area), unit: p.area_unit || 'ACRE', layouts, roadSides: p.road_sides, entrance: p.entrance_side, dirs: readSplits(p.id) });
+  const geo = landGeometry({ area: Number(p.total_area), unit: p.area_unit || 'ACRE', layouts, roadSides: p.road_sides, entrance: p.entrance_side, dirs: readSplits(p.id), roadFt: feats.roadWidthFt || undefined });
   const mine = geo.strips.filter(st => sameId(st.layoutId, l.id) && st.rect).map(st => ({ ...st, partNo: st.part || 1 }));
   const [pick, setPick] = useState(mine[0]?.partNo || 1);
   const rwFt = feats.roadWidthFt || DEFAULT_ROAD_FT;
@@ -77,7 +77,7 @@ export function Planner({ layout: l, project: p, info, canSave, onSaved, onOpen 
   const cfgOf = n => partConfig(cfgs[n], l.area_unit);
 
   // split every part; the plots are numbered from 1 in each
-  const argsOf = st => ({ rect: st.rect, roads: st.roads, facingSide: st.facing, sideFt: geo.sideFt, rwFt, roadFt: Number(roadFt) || DEFAULT_ROAD_FT, drainFt: Number(drainFt) || 0, feats: fr });
+  const argsOf = st => ({ rect: st.rect, roads: st.access, cuts: st.cuts, facingSide: st.facing, sideFt: geo.sideFt, rwFt, roadFt: Number(roadFt) || DEFAULT_ROAD_FT, drainFt: Number(drainFt) || 0, feats: fr });
   const results = useMemo(() => {
     return mine.map(st => {
       const cfg = cfgOf(st.partNo);
@@ -85,12 +85,12 @@ export function Planner({ layout: l, project: p, info, canSave, onSaved, onOpen 
       res.plots.forEach((q, i) => { q.number = String(i + 1); });
       return { st, cfg, ...res };
     });
-  }, [JSON.stringify(mine.map(s => [s.n, s.rect, s.roads, s.facing])), JSON.stringify(cfgs), roadFt, drainFt, fr, rwFt]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [JSON.stringify(mine.map(s => [s.n, s.rect, s.access, s.cuts, s.facing])), JSON.stringify(cfgs), roadFt, drainFt, fr, rwFt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const curSt = mine.find(st => st.partNo === pick) || mine[0];
   const curCfg = curSt ? cfgOf(curSt.partNo) : null;
   const options = useMemo(() => (curSt ? sizeOptions(argsOf(curSt), curCfg) : []),
-    [JSON.stringify(curSt && [curSt.rect, curSt.roads, curSt.facing]), curCfg?.facing, roadFt, drainFt, fr, rwFt]); // eslint-disable-line react-hooks/exhaustive-deps
+    [JSON.stringify(curSt && [curSt.rect, curSt.access, curSt.cuts, curSt.facing]), curCfg?.facing, roadFt, drainFt, fr, rwFt]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!mine.length) return <div className="alert warn">This layout has no area on the project's land yet. Enter its total area on the layout, and the project's total area, first.</div>;
   const cur = results.find(r => r.st.partNo === pick) || results[0];

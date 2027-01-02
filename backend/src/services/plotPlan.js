@@ -4,6 +4,21 @@ import { round4 } from '../utils/money.js';
 import { SQFT_PER_UNIT, assertPlotsFitLayout } from './area.js';
 import { isSplit, partOf } from './plotNumbers.js';
 
+/**
+ * layouts.plot_plan with how the layout's parts are split, face and connect to roads: access = [{ dir, facing, roads }], part 1 first
+ * (roads: 'N,E'; '' none; null never chosen). Left out (undefined): plan as it is. Returns the JSON text, or null when there is nothing to keep.
+ */
+export function withAccess(plan, access) {
+  let p = plan;
+  if (typeof p === 'string') { try { p = JSON.parse(p); } catch { p = null; } }
+  if (access === undefined) return p ? JSON.stringify(p) : null;
+  return JSON.stringify({ ...p, access });
+}
+/** The access kept in a saved plot_plan, or undefined. */
+export function accessOf(plan) {
+  try { return JSON.parse(plan || 'null')?.access; } catch { return undefined; }
+}
+
 const walkSqft = part => (part?.walk?.at || []).reduce((s, q) => s + q[2] * q[3], 0);
 
 /**

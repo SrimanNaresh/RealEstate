@@ -113,6 +113,48 @@ function label(text, { bg = 'rgba(255,255,255,.92)', fg = '#1c2733', h = 0.042 }
   return sp;
 }
 
+/**
+ * A layout's name painted flat on the land, top towards the north: it stays in its layout and does not turn with the view.
+ * note: a line under the name. facing (N/E/S/W): an arrow above it, pointing to that side.
+ * fits(w, h): whether a sign that large fits in the layout, or { w, h } it has to fit in. max: largest letter height.
+ */
+function groundName(text, { bg, note = null, facing = null, fits, max = 5, over = false }) {
+  const PX = 80, face = 'Inter, "Segoe UI", system-ui, sans-serif';
+  const c = document.createElement('canvas'), g = c.getContext('2d');
+  const wide = (t, px, weight) => { g.font = `${weight} ${px}px ${face}`; return g.measureText(t).width / PX; };
+  const ok = typeof fits === 'function' ? fits : (w, h) => w <= fits.w && h <= fits.h;
+  const plan = lines => { // sizes in letter heights
+    const w = Math.max(...lines.map(t => wide(t, PX, 700) + 1.1), note ? wide(note, PX * 0.78, 700) + 0.3 : 0), top = facing ? 1.9 : 0;
+    const h = top + lines.length * 1.35 + 0.1 + (note ? 1.15 : 0);
+    let size = max;
+    while (size > 0.3 && !ok(w * size, h * size)) size *= 0.95;
+    return { lines, w, h, top, size };
+  };
+  // on one line, or on two where that lets the letters be larger (narrow layouts)
+  const at = text.indexOf(' ('), one = plan([text]), two = at > 0 ? plan([text.slice(0, at), text.slice(at + 1)]) : null;
+  const p = two && two.size > one.size * 1.1 ? two : one;
+  c.width = Math.ceil(p.w * PX); c.height = Math.ceil(p.h * PX);
+  g.scale(PX, PX); g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
+  const mid = p.w / 2;
+  if (facing) {
+    g.save(); g.translate(mid, 0.95); g.rotate({ N: 0, E: Math.PI / 2, S: Math.PI, W: -Math.PI / 2 }[facing]);
+    g.beginPath(); [[0, -0.78], [0.62, 0.02], [0.24, 0.02], [0.24, 0.74], [-0.24, 0.74], [-0.24, 0.02], [-0.62, 0.02]].forEach(([x, y]) => g.lineTo(x, y)); g.closePath();
+    g.strokeStyle = '#ffffff'; g.lineWidth = 0.28; g.stroke(); g.fillStyle = bg; g.fill(); g.restore();
+  }
+  const bw = Math.max(...p.lines.map(t => wide(t, PX, 700))) + 1, bh = p.lines.length * 1.35, r = Math.min(0.68, bh / 2);
+  g.fillStyle = bg; g.beginPath(); g.roundRect ? g.roundRect(mid - bw / 2, p.top, bw, bh, r) : g.rect(mid - bw / 2, p.top, bw, bh); g.fill();
+  g.fillStyle = '#ffffff'; g.font = `700 1px ${face}`;
+  p.lines.forEach((t, i) => g.fillText(t, mid, p.top + 1.35 * (i + 0.5) + 0.05));
+  if (note) { g.font = `700 0.78px ${face}`; g.strokeStyle = '#ffffff'; g.lineWidth = 0.24; g.fillStyle = '#1f2d16'; const y = p.top + bh + 0.65; g.strokeText(note, mid, y); g.fillText(note, mid, y); }
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 16;
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(p.w * p.size, p.h * p.size),
+    new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, depthTest: !over, toneMapped: false, fog: false, polygonOffset: true, polygonOffsetFactor: -6 }));
+  mesh.rotation.x = -Math.PI / 2; mesh.renderOrder = 9; // under the upright labels (edge lengths, parks, the arch)
+  return mesh;
+}
+/** Whether a point is inside a polygon of [x, z] corners. */
+const inPoly = (x, z, pts) => pts.reduce((c, [ax, az], i) => { const [bx, bz] = pts[(i + 1) % pts.length]; return (az > z) !== (bz > z) && x < ((bx - ax) * (z - az)) / (bz - az) + ax ? !c : c; }, false);
+
 function addTrees(scene, spots, seed) {
   if (!spots.length) return;
   const r = rng(seed);
@@ -152,15 +194,22 @@ function addTrees(scene, spots, seed) {
 export default function LandScene({ sideFt, areas = [], free = { x0: 0, x1: 1, z0: 0, z1: 1 }, plan = null, roadSides = [], entrance = null, features = null, shape = null, height = 340, resetKey = 0, onAzimuth, onError }) {
   const host = useRef(null);
   const api = useRef(null);
+  const gl = useRef(null); // one graphics context for as long as the view is open: a new one per redraw can make the browser turn WebGL off
+  const failed = useRef(onError); failed.current = onError;
 
   useEffect(() => {
     const el = host.current;
-    let renderer;
-    try {
+    let renderer = gl.current?.renderer;
+    if (!renderer) try {
       renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
     } catch {
       // some graphics drivers refuse the high-performance / antialiased context: try once more with the plainest one
       try { renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false }); } catch (e) { onError?.(e); return undefined; }
+    }
+    if (!gl.current) {
+      const lost = e => { e.preventDefault(); failed.current?.(new Error('The graphics context was lost')); };
+      renderer.domElement.addEventListener('webglcontextlost', lost);
+      gl.current = { renderer, lost };
     }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -184,7 +233,7 @@ export default function LandScene({ sideFt, areas = [], free = { x0: 0, x1: 1, z
     const envScene = new THREE.Scene(); const sky2 = new Sky(); sky2.scale.setScalar(1000); sky2.material.uniforms.sunPosition.value.copy(sun);
     ['turbidity', 'rayleigh', 'mieCoefficient', 'mieDirectionalG'].forEach(u => { sky2.material.uniforms[u].value = sky.material.uniforms[u].value; });
     envScene.add(sky2);
-    const env = pmrem.fromScene(envScene).texture; scene.environment = env; track(env); track(pmrem);
+    const envMap = track(pmrem.fromScene(envScene)); scene.environment = envMap.texture; track(pmrem); track(sky2.geometry); track(sky2.material);
     scene.fog = new THREE.Fog('#cfdbe6', 600, 2200);
 
     const sunLight = new THREE.DirectionalLight('#fff4e0', 3.2);
@@ -249,7 +298,10 @@ export default function LandScene({ sideFt, areas = [], free = { x0: 0, x1: 1, z
         }
         if (q.highlight && q.label) { const t = label(q.label, { bg: q.color, fg: '#fff', h: 0.05 }); t.position.set(mx, 7, mz); t.renderOrder = 15; scene.add(t); }
       });
-      const tag = label(l.label, { bg: l.color, fg: '#ffffff', h: 0.045 }); tag.position.set(l.tag.x * S, 3, l.tag.z * S); tag.renderOrder = 12; scene.add(tag);
+      const tx = l.tag.x * S, tz = l.tag.z * S, edge = l.pts.map(q => [q.x * S, q.z * S]), [name, ...rest] = l.label.split(' · ');
+      const tag = groundName(name, { bg: l.color, note: rest.join(' · ') || null, max: 4.5, over: true,
+        fits: (w, h) => [-0.55, 0, 0.55].every(i => [-0.55, 0.55].every(j => inPoly(tx + i * w, tz + j * h, edge))) });
+      tag.position.set(tx, 0.4, tz); scene.add(tag);
     });
 
     // Layouts: each is a rectangle with an asphalt border (the roads between layouts) and plot marking lines.
@@ -265,8 +317,8 @@ export default function LandScene({ sideFt, areas = [], free = { x0: 0, x1: 1, z
       const w = x1 - x0, d = z1 - z0;
       if (w <= 0.05 || d <= 0.05) return;
       const h = roadStrip(halfRoad, w, d); // half a road on each side, so neighbours share one road
-      // asphalt along each side the layout connects to (all four when a.roads is not given)
-      const rs = a.roads || ['N', 'E', 'S', 'W'];
+      // asphalt along the roads inside the land (the main road lies outside it; all four sides when not given)
+      const rs = a.cuts || a.roads || ['N', 'E', 'S', 'W'];
       if (a.plotted) flat(x0, x1, z0, z1, 0.1, asphalt); // the land inside its roads is drawn over it below
       else {
         if (rs.includes('N')) flat(x0, x1, z0, z0 + h, 0.1, asphalt);
@@ -279,7 +331,7 @@ export default function LandScene({ sideFt, areas = [], free = { x0: 0, x1: 1, z
         const q = a.inner ? [W(a.inner.x0), W(a.inner.x1), W(a.inner.z0), W(a.inner.z1)] : [x0, x1, z0, z1];
         flat(q[0], q[1], q[2], q[3], 0.104, new THREE.MeshStandardMaterial({ color: '#e4dcc4', roughness: 1 })); // levelled open land
         flat(q[0], q[1], q[2], q[3], 0.106, new THREE.MeshStandardMaterial({ color: a.color, roughness: 1, transparent: true, opacity: 0.18 }));
-        const tag = label(a.label, { bg: a.color, fg: '#ffffff', h: 0.04 }); tag.position.set((x0 + x1) / 2, 2.5, z1 - Math.min(d * 0.12, 8)); tag.renderOrder = 12; scene.add(tag); // near its south edge, clear of the plots
+        const off = Math.min(d * 0.12, 8), tag = groundName(a.label, { bg: a.color, over: true, fits: { w: w * 0.92, h: off * 1.8 } }); tag.position.set((x0 + x1) / 2, 0.4, z1 - off); scene.add(tag); // near its south edge, clear of the plots
         return;
       }
       flat(fx0, fx1, fz0, fz1, 0.12,
@@ -295,16 +347,8 @@ export default function LandScene({ sideFt, areas = [], free = { x0: 0, x1: 1, z
         scene.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.55 })));
       }
       const faces = { N: 'North', E: 'East', S: 'South', W: 'West' }[a.facing];
-      const tag = label(faces ? `${a.label} · faces ${faces}` : a.label, { bg: a.color, fg: '#ffffff', h: 0.045 }); tag.position.set((x0 + x1) / 2, 3, (z0 + z1) / 2); scene.add(tag);
-      if (faces) { // an arrow on the ground pointing out of the side the layout faces
-        const as = clamp(Math.min(fx1 - fx0, fz1 - fz0) / 6, 0.8, 10);
-        const sh = new THREE.Shape([[0, 0], [as * 0.7, as], [as * 0.25, as], [as * 0.25, as * 1.7], [-as * 0.25, as * 1.7], [-as * 0.25, as], [-as * 0.7, as]].map(([x, y]) => new THREE.Vector2(x, y)));
-        const arrow = new THREE.Mesh(new THREE.ShapeGeometry(sh), new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.9, side: THREE.DoubleSide }));
-        const tip = { N: [(fx0 + fx1) / 2, fz0 + as * 0.3], S: [(fx0 + fx1) / 2, fz1 - as * 0.3], E: [fx1 - as * 0.3, (fz0 + fz1) / 2], W: [fx0 + as * 0.3, (fz0 + fz1) / 2] }[a.facing];
-        arrow.rotation.x = -Math.PI / 2; // shape +y → scene -z (north)
-        arrow.rotation.z = { N: 0, W: Math.PI / 2, S: Math.PI, E: -Math.PI / 2 }[a.facing];
-        arrow.position.set(tip[0], 0.16, tip[1]); scene.add(arrow);
-      }
+      const tag = groundName(a.label, { bg: a.color, note: faces && `Faces ${faces}`, facing: faces && a.facing, fits: { w: (fx1 - fx0) * 0.9, h: (fz1 - fz0) * 0.85 } });
+      tag.position.set((fx0 + fx1) / 2, 0.2, (fz0 + fz1) / 2); scene.add(tag);
     });
     // Plot plan, drawn like an aerial photo of a plotted layout: grass plots with white kerb borders and the plot number
     // painted on the ground, kerbed roads lined with avenue trees. Status shows as a tint; the focused plot gets a gold border.
@@ -650,13 +694,21 @@ export default function LandScene({ sideFt, areas = [], free = { x0: 0, x1: 1, z
       scene.traverse(o => {
         if (o.geometry) o.geometry.dispose();
         const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
-        mats.forEach(m => { m.map?.dispose(); m.dispose(); });
+        mats.forEach(m => { Object.values(m).forEach(t => { if (t?.isTexture) t.dispose(); }); m.dispose(); });
+        if (o.isLight || o.isInstancedMesh) o.dispose(); // shadow maps and instance buffers
       });
       disposables.forEach(d => d.dispose?.());
-      // free the graphics context now: browsers allow only a few at a time, and redrawing makes a new one each time
-      renderer.dispose(); renderer.forceContextLoss(); renderer.domElement.remove();
+      renderer.renderLists.dispose();
     };
   }, [sideFt, JSON.stringify(areas), JSON.stringify(free), JSON.stringify(plan), roadSides.join(), entrance, JSON.stringify(features), JSON.stringify(shape)]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // the view is closed: free the graphics context now, browsers allow only a few at a time
+  useEffect(() => () => {
+    if (!gl.current) return;
+    const { renderer, lost } = gl.current; gl.current = null;
+    renderer.domElement.removeEventListener('webglcontextlost', lost);
+    renderer.dispose(); renderer.forceContextLoss(); renderer.domElement.remove();
+  }, []);
 
   useEffect(() => { if (resetKey) api.current?.reset(); }, [resetKey]);
 

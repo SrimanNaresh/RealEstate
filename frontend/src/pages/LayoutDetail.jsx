@@ -64,7 +64,7 @@ export default function LayoutDetail() {
         ['Project', l.project_name], ['Area unit', label(l.area_unit)], ['Total area', number(l.total_area)], ['Saleable area', number(l.saleable_area)],
         ['No. of layouts', l.layouts_count || 1],
         ['Facing', { N: 'North', E: 'East', S: 'South', W: 'West' }[l.facing] || 'Auto (from where it sits)'],
-        ['Roads on sides', String(l.road_sides || '').split(',').filter(Boolean).map(k => ({ N: 'North', E: 'East', S: 'South', W: 'West' })[k]).join(', ') || 'Auto (from where it sits)'],
+        ['Roads on sides', String(l.road_sides || '').split(',').filter(Boolean).map(k => ({ N: 'North', E: 'East', S: 'South', W: 'West' })[k]).join(', ') || '-'],
         ['Road area', number(l.road_area)], ['Park / OSR', number(l.park_area)], ['Common area', number(l.common_area)], ['Remarks', l.remarks],
       ]} /></div>}
       {tab === 'documents' && <div className="card card-pad"><DocumentsPanel entityType="LAYOUT" entityId={id} /></div>}

@@ -75,7 +75,7 @@ export const plotFields = [
   { name: 'road_width_ft', label: 'Road width (ft)', type: 'number' },
   { name: 'plot_type', label: 'Plot type', type: 'select', options: ['REGULAR', 'CORNER'], required: true },
   { name: 'standard_rate', label: 'Standard rate (₹/sq.ft)', type: 'number', required: true },
-  { name: 'special_rate', label: 'Special rate (₹/sq.ft)', type: 'number', hint: 'Overrides the standard rate (corner/premium)' },
+  { name: 'special_rate', label: 'Special rate (₹/sq.ft)', type: 'number' },
   { name: 'adjacent_plots', label: 'Adjacent plots' },
   { name: 'remarks', label: 'Remarks', type: 'textarea' },
 ];
@@ -193,17 +193,15 @@ const ADD_LEFT_OUT = ['facing', 'area_unit', 'cents', 'cent_size', 'site_number'
 const ADD_BLANK = { plot_type: 'REGULAR', area_unit: 'SQFT', plot_selection: 'auto' }; // the form before anything is entered
 // Plot selection and No. of plots come right after Layout: Auto splits each layout ticked into that many equal plots, Manual uses the length and breadth entered
 const manual = v => v.plot_selection === 'manual';
-const countField = { name: 'plots_count', label: 'No. of plots', type: 'number', min: 1, step: 1, placeholder: 'e.g. 10',
-  hint: 'Plots in each layout ticked. Auto: split into this many equal plots. Manual: this many more of the length and breadth, beside the plots already saved (blank: one). If those leave no room, they take this size too and count in the number' };
+const countField = { name: 'plots_count', label: 'No. of plots', type: 'number', min: 1, step: 1, placeholder: 'e.g. 10' };
 const selectField = { name: 'plot_selection', label: 'Plot selection', type: 'select', required: true,
-  options: [{ value: 'auto', label: 'Auto (equal plots by area)' }, { value: 'manual', label: 'Manual (enter length and breadth)' }],
-  hint: 'Auto: the plot size is worked out from the layout area. Use “Split plots” on the plan to cut them vertically or horizontally, so each faces a road. What is left stays open space' };
+  options: [{ value: 'auto', label: 'Auto (equal plots by area)' }, { value: 'manual', label: 'Manual (enter length and breadth)' }] };
 const plotAddFields = plotFields.filter(f => !ADD_LEFT_OUT.includes(f.name)).flatMap(f => (f.name === 'layout_part' ? [f, selectField, countField] : [f]))
   .map(f => (f.name === 'area_sqft' ? { ...f, hint: 'Length × breadth, unless irregular' }
     : f.name === 'is_irregular' ? { ...f, show: manual }
     : f.name === 'length_ft' ? { ...f, required: true, min: MIN_SIDE_FT, placeholder: 'e.g. 40', hint: 'Depth, from the road to the back of the plot', show: v => manual(v) && !v.is_irregular }
     : f.name === 'width_ft' ? { ...f, label: 'Breadth (ft)', required: true, min: MIN_SIDE_FT, placeholder: 'e.g. 30', hint: 'Frontage, along the road. Used in every layout ticked', show: v => manual(v) && !v.is_irregular }
-    : f.name === 'layout_part' ? { ...f, required: true, hint: 'Tick more than one to use the same plot size in all of them. Plot numbers are given on save.',
+    : f.name === 'layout_part' ? { ...f, required: true, hint: null,
       render: (v, set, values, setValues) => <LayoutPartsSelect layoutId={values.layout_id} values={values} onChange={nos => setValues(st => ({ ...(st.layout_parts_of === values.layout_id && st.layout_parts?.some(n => !nos.includes(n)) ? { ...ADD_BLANK, layout_id: st.layout_id, saved_n: st.saved_n } : st), // a layout unticked: start again
         layout_parts: nos, resplit: undefined, layout_parts_of: values.layout_id, layout_part: nos[0] ?? null, site_number: null }))} /> } : f));
 
@@ -338,7 +336,13 @@ export function PlotDetail() {
   );
 }
 
-const plotEditFields = plotFields.filter(f => f.name !== 'layout_id').concat([{ name: 'status', label: 'Administrative status', type: 'select', options: ['AVAILABLE', 'UNDER_FOLLOWUP', 'BLOCKED', 'NOT_FOR_SALE'], hint: 'Hold, booked and registered are set by transactions' }]);
+// Edit plot: laid out like Add plot, its fields first and in the same order, then what only a saved plot has
+const EDIT_ORDER = ['layout_id', 'layout_part', 'area_unit', 'length_ft', 'width_ft', 'cents', 'cent_size', 'is_irregular', 'area_sqft', 'dimensions_text', 'standard_rate', 'special_rate', 'facing', 'plot_type', 'status', 'road_width_ft', 'adjacent_plots', 'remarks'];
+const plotEditFields = [...plotFields, { name: 'status', label: 'Administrative status', type: 'select', options: ['AVAILABLE', 'UNDER_FOLLOWUP', 'BLOCKED', 'NOT_FOR_SALE'], hint: 'Hold, booked and registered are set by transactions' }]
+  .filter(f => EDIT_ORDER.includes(f.name)).sort((a, b) => EDIT_ORDER.indexOf(a.name) - EDIT_ORDER.indexOf(b.name))
+  .map(f => (f.name === 'layout_id' ? { ...f, type: 'custom', required: false, render: (_v, _s, values) => <input className="input" readOnly disabled aria-label="Project and layout" value={`${values.project_name} · ${values.layout_name}`} /> }
+    : f.name === 'layout_part' ? { ...f, hint: null }
+    : f.name === 'width_ft' ? { ...f, label: 'Breadth (ft)' } : f));
 
 export function PlotEdit() {
   const { id } = useParams();
@@ -354,7 +358,8 @@ export function PlotEdit() {
   return (
     <>
       <PageHead crumb={<><Link to="/plots">Plots</Link> / <Link to={back}>Plot {p.plot_label}</Link></>} title={`Edit plot ${p.plot_label}`} sub={`${p.project_name} · ${p.layout_name}`} />
-      <FormPage fields={plotEditFields} initial={{ ...p, area_unit: p.area_unit || 'SQFT', cents: p.area_unit === 'CENT' ? Math.round((Number(p.area_sqft) / SQFT_PER_CENT) * 10000) / 10000 : null }} submitLabel="Save changes" onCancel={() => nav(back)} summary={(v, set) => <><PlotFormCheck values={v} plotId={id} originalArea={p.area_sqft} /><PlotPlan values={v} setValues={set} plotId={id} /></>}
+      <FormPage fields={plotEditFields} initial={{ ...p, area_unit: p.area_unit || 'SQFT', cents: p.area_unit === 'CENT' ? Math.round((Number(p.area_sqft) / SQFT_PER_CENT) * 10000) / 10000 : null }} submitLabel="Save changes" onCancel={() => nav(back)} summary={v => <PlotFormCheck values={v} plotId={id} originalArea={p.area_sqft} quiet />}
+        side={(v, set) => <PlotPlan values={v} setValues={set} plotId={id} compact />}
         onSubmit={async v => { await api.put(`/plots/${id}`, { ...v, layout_id: p.layout_id }); toast('Saved', 'success'); nav(back, { replace: true }); }} />
     </>
   );

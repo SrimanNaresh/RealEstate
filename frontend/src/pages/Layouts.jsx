@@ -6,7 +6,7 @@ import DataTable from '../components/DataTable.jsx';
 import { EntitySelect, FormPage, clearOptionsCache } from '../components/Form.jsx';
 import { Badge, ErrorBox, Loading, PageHead, useAsync, useToast } from '../components/ui.jsx';
 import { LayoutFormCheck } from '../components/AreaCapacity.jsx';
-import { LayoutFormLand3D, layoutRoads } from '../components/Land3D.jsx';
+import { LayoutFormLand3D, layoutAccess, layoutRoads } from '../components/Land3D.jsx';
 import RoadSides from '../components/RoadSides.jsx';
 import { DEFAULT_ROAD_FT, FT_PER_M, readFeatures } from '../lib/siteFeatures.js';
 import { savedWalkSqft } from '../lib/plotSplit.js';
@@ -50,7 +50,7 @@ export const layoutFields = [
   { name: 'facing', label: 'Facing', type: 'select', options: [['N', 'North'], ['E', 'East'], ['S', 'South'], ['W', 'West']].map(([value, label]) => ({ value, label })),
     placeholder: 'Auto (from where it sits)', show: v => !(Number(v.layouts_count) > 1) },
   { name: 'road_sides', label: 'Roads on sides', type: 'custom',
-    render: (v, set) => <RoadSides value={v} onChange={set} label="Roads on sides of this layout" />, show: v => !(Number(v.layouts_count) > 1) },
+    full: true, render: (v, set) => <RoadSides value={v} onChange={set} label="Roads on sides of this layout" />, show: v => !(Number(v.layouts_count) > 1) },
 ];
 
 /** Layout code box on the New layout form: optional, shows the code the server will generate for the chosen project. */
@@ -96,13 +96,15 @@ const newLayoutFields = layoutFields.map(f => {
  * (by Plan plots, or entered before). The internal walkways saved with its plots (common area) stay taken off. Saved plots that already use more than that keep the whole area saleable.
  */
 const perOf = l => SQFT_PER_UNIT[String(l.area_unit || 'SQFT').toUpperCase()] ?? 1;
+/** Also adds the split, facing and road sides chosen under the plan (layout_access), which are saved with the layout. */
 async function withSaleable(v, before) {
-  const out = { ...v }, n = x => Number(x) || 0, total = n(v.total_area);
+  const p = await api.get(`/projects/${v.project_id}`);
+  const out = { ...v, layout_access: layoutAccess(v, p, before?.id) }, n = x => Number(x) || 0, total = n(v.total_area);
   const synced = !before || before.saleable_area === null || before.saleable_area === undefined
     || (!n(before.park_area) && Math.abs(n(before.common_area) - savedWalkSqft(before.plot_plan) / perOf(before)) < 0.01 && Math.abs(n(before.saleable_area) + n(before.road_area) + n(before.common_area) - n(before.total_area)) < 0.01);
   if (!synced) return out;
   const per = perOf(v), common = total ? savedWalkSqft(before?.plot_plan) / per : 0;
-  const roads = total ? layoutRoads(v, await api.get(`/projects/${v.project_id}`), before?.id) : null;
+  const roads = total ? layoutRoads(v, p, before?.id) : null;
   const fits = roads && roads.net - common * per + 0.5 >= n(before?.area?.plotted_sqft);
   out.road_area = fits ? Number((roads.road / per).toFixed(4)) : null;
   out.common_area = common ? Number(common.toFixed(4)) : null;
@@ -149,7 +151,7 @@ export function LayoutNew() {
       <PageHead crumb={projectId ? <Link to={back}>Project</Link> : <Link to="/layouts">Layouts</Link>} title="New layout"
         sub="After saving, upload the approved plan and create plots." />
       <FormPage fields={newLayoutFields} initial={{ area_unit: 'SQFT', ...(projectId ? { project_id: projectId } : {}) }} submitLabel="Create layout" onCancel={() => nav(back)} summary={v => <LayoutFormCheck values={v} quiet />}
-        side={(v, setValues) => <LayoutFormLand3D values={v} setValues={setValues} compact />}
+        sideColumns={2} side={(v, setValues, slot) => <LayoutFormLand3D values={v} setValues={setValues} settingsSlot={slot} compact />}
         onSubmit={async v => { const l = await api.post('/layouts', await withSaleable(v)); clearOptionsCache(); toast('Layout created', 'success'); nav(`/layouts/${l.id}`, { replace: true }); }} />
     </>
   );
@@ -169,7 +171,7 @@ export function LayoutEdit() {
     <>
       <PageHead crumb={<><Link to="/layouts">Layouts</Link> / <Link to={back}>{l.name}</Link></>} title="Edit layout" sub={`${l.layout_code} · ${l.project_name}`} />
       <FormPage fields={layoutFields} initial={l} submitLabel="Save changes" onCancel={() => nav(back)} summary={v => <LayoutFormCheck values={v} layoutId={id} quiet />}
-        side={(v, setValues) => <LayoutFormLand3D values={v} layoutId={id} setValues={setValues} compact />}
+        sideColumns={2} side={(v, setValues, slot) => <LayoutFormLand3D values={v} layoutId={id} setValues={setValues} settingsSlot={slot} compact />}
         onSubmit={async v => { await api.put(`/layouts/${id}`, await withSaleable(v, l)); clearOptionsCache(); toast('Saved', 'success'); nav(back, { replace: true }); }} />
     </>
   );

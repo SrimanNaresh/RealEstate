@@ -52,15 +52,17 @@ export function featureRects(items = [], sideFt) {
 
 /**
  * Split one part. rect: its place on the land (fractions); roads: sides with a road (['N', 'E']); facingSide: which way the part faces.
+ * cuts: the road sides that take land from the part (not the main road outside the land).
  * sideFt: side of the land; rwFt: road width between layouts; roadFt: internal road width; drainFt: drain width (0: none).
  * feats: featureRects(…). cfg: partConfig(…). noRoads: leave out the internal roads.
  * Returns { plots, roads, drains, open, inner, stats } — plots / roads / drains / open in land fractions, plots in row order.
  */
-export function splitPart({ rect, roads = [], facingSide = 'E', sideFt, rwFt = 30, roadFt = 30, drainFt = DEFAULT_DRAIN_FT, feats = [], noRoads = false, cfg }) {
+export function splitPart({ rect, roads = [], cuts = roads, facingSide = 'E', sideFt, rwFt = 30, roadFt = 30, drainFt = DEFAULT_DRAIN_FT, feats = [], noRoads = false, cfg }) {
   const W = (rect.x1 - rect.x0) * sideFt, D = (rect.z1 - rect.z0) * sideFt, gross = W * D;
   // road strip along each road side, as drawn on the site plan
   const m = roadStrip(rwFt / 2, W, D), has = k => roads.includes(k);
-  const inner = { x0: rect.x0 + (has('W') ? m / sideFt : 0), x1: rect.x1 - (has('E') ? m / sideFt : 0), z0: rect.z0 + (has('N') ? m / sideFt : 0), z1: rect.z1 - (has('S') ? m / sideFt : 0) };
+  const cut = k => (cuts.includes(k) ? m / sideFt : 0);
+  const inner = { x0: rect.x0 + cut('W'), x1: rect.x1 - cut('E'), z0: rect.z0 + cut('N'), z1: rect.z1 - cut('S') };
   const innerArea = (inner.x1 - inner.x0) * (inner.z1 - inner.z0) * sideFt * sideFt;
   const sideRoad = gross - innerArea;
   // drains: when any drain is placed on this part, along every road it has
@@ -304,21 +306,33 @@ export function shareSpace(W, D, plots, isFixed = () => false) {
 }
 
 /**
- * Where the plots of one part were planned (layouts.plot_plan.placed, kept when they are saved together on Add plot):
- * { [plot number]: [x, z, w, d, facing] }, or null when none are kept or the part is no longer the size they were planned in.
+ * The saved plan of a part now W × D ft, and how far to move it: { s, dx, dz }, or null when the part was another size.
+ * was: mainStrips, land along the main road that was kept as a road when older plans were saved; their plots stay where they are on the land.
  */
-export function savedPositions(plotPlan, part, W, D) {
+function savedPlace(plotPlan, part, W, D, was) {
   let p = plotPlan;
   if (typeof p === 'string') { try { p = JSON.parse(p); } catch { return null; } }
   const s = p?.placed?.[part];
-  return s?.at && Math.abs(s.w - W) < 1 && Math.abs(s.d - D) < 1 ? s.at : null;
+  if (!s?.at) return null;
+  const fits = (w, d) => Math.abs(s.w - w) < 1 && Math.abs(s.d - d) < 1;
+  if (fits(W, D)) return { s, dx: 0, dz: 0 };
+  return was && fits(W - was.W - was.E, D - was.N - was.S) ? { s, dx: was.W, dz: was.N } : null;
+}
+
+/**
+ * Where the plots of one part were planned (layouts.plot_plan.placed, kept when they are saved together on Add plot):
+ * { [plot number]: [x, z, w, d, facing] }, or null when none are kept or the part is no longer the size they were planned in.
+ */
+export function savedPositions(plotPlan, part, W, D, was = null) {
+  const at = savedPlace(plotPlan, part, W, D, was);
+  if (!at) return null;
+  return at.dx || at.dz ? Object.fromEntries(Object.entries(at.s.at).map(([no, [x, z, ...rest]]) => [no, [x + at.dx, z + at.dz, ...rest]])) : at.s.at;
 }
 
 /** The internal walkway kept with those positions: { ft, mode, rects: [{ x, z, w, d, walk }] }, or null. */
-export function savedWalk(plotPlan, part, W, D) {
-  if (!savedPositions(plotPlan, part, W, D)) return null;
-  const s = (typeof plotPlan === 'string' ? JSON.parse(plotPlan) : plotPlan).placed[part].walk;
-  return s?.at?.length ? { ft: Number(s.ft), mode: s.mode || 'front', rects: s.at.map(([x, z, w, d]) => ({ x, z, w, d, walk: true })) } : null;
+export function savedWalk(plotPlan, part, W, D, was = null) {
+  const at = savedPlace(plotPlan, part, W, D, was), s = at?.s.walk;
+  return s?.at?.length ? { ft: Number(s.ft), mode: s.mode || 'front', rects: s.at.map(([x, z, w, d]) => ({ x: x + at.dx, z: z + at.dz, w, d, walk: true })) } : null;
 }
 
 /** Land (sq.ft) the internal walkways of a layout's saved plots take, all its parts together. */
